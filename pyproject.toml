@@ -1,4 +1,4 @@
-﻿[project]
+[project]
 name = "twiggy-genie"
 version = "0.1.0"
 description = "Twiggy Commerce API, Remote Streamable HTTP MCP Server, and Genie AI Agent"
