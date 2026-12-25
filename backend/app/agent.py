@@ -18,7 +18,7 @@ from app.guardrails import HIGH_VALUE_THRESHOLD_RUPEES
 from app.llm import LLMClient, LLMResponse, ToolCallRequest
 from app.mcp_client import TwiggyMCPClient
 
-MAX_AGENT_STEPS = 8
+MAX_AGENT_STEPS = 12
 
 _CONFIRM_PATTERN = re.compile(
     r"\b(yes|yeah|yep|yup|confirm|confirmed|go ahead|place (it|the order|order)|"
