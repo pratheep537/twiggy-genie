@@ -34,7 +34,7 @@ LIFECYCLE_STAGES: tuple[tuple[int, str], ...] = (
 CANCELLABLE_WINDOW_SECONDS = 120
 
 
-@dataclass(frozen=True)
+@dataclass
 class CommerceError(Exception):
     code: str
     message: str

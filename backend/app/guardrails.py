@@ -122,7 +122,7 @@ ALLERGEN_TEXT_PATTERNS: dict[str, re.Pattern[str]] = {
 }
 
 
-@dataclass(frozen=True)
+@dataclass
 class GuardrailViolation(Exception):
     code: str
     message: str
