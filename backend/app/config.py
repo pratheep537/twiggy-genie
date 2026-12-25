@@ -25,6 +25,8 @@ class Settings(BaseSettings):
 
     app_env: str = "development"
     mcp_loopback_url: str = "http://127.0.0.1:8000/mcp"
+    allowed_hosts: str = ""
+    cors_origins: str = "*"
 
     @property
     def admin_asyncpg_url(self) -> str:
@@ -34,6 +36,12 @@ class Settings(BaseSettings):
     def active_app_db_url(self) -> str:
         raw = self.database_app_url or self.database_admin_url
         return normalize_asyncpg_dsn(raw)
+
+    @property
+    def allowed_host_list(self) -> list[str]:
+        base = ["127.0.0.1:*", "localhost:*", "[::1]:*"]
+        extra = [h.strip() for h in self.allowed_hosts.split(",") if h.strip()]
+        return base + extra
 
 
 @lru_cache(maxsize=1)

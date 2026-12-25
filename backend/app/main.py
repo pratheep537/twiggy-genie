@@ -1,0 +1,99 @@
+"""Twiggy Genie FastAPI entrypoint with mounted stateless Streamable HTTP MCP server."""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from typing import Any
+
+from fastapi import FastAPI, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+
+from app.auth import (
+    extract_bearer_token,
+    reset_current_auth,
+    resolve_bearer_token,
+    set_current_auth,
+)
+from app.config import get_settings
+from app.db import close_db_pool, get_pool, init_db_pool
+from app.mcp_server import create_mcp_http_app, mcp
+from app.routes.auth import router as auth_router
+from app.routes.commerce import router as commerce_router
+
+# IMPORTANT (MCP SDK v2): build streamable_http_app BEFORE lifespan calls mcp.session_manager.run()
+mcp_http_app = create_mcp_http_app()
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    await init_db_pool()
+    try:
+        async with mcp.session_manager.run():
+            yield
+    finally:
+        await close_db_pool()
+
+
+def create_app() -> FastAPI:
+    settings = get_settings()
+    app = FastAPI(
+        title="Twiggy Genie API & MCP Server",
+        version="0.2.0",
+        lifespan=lifespan,
+    )
+
+    origins = [o.strip() for o in settings.cors_origins.split(",") if o.strip()]
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=origins or ["*"],
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+        expose_headers=["Mcp-Session-Id"],
+    )
+
+    @app.middleware("http")
+    async def mcp_bearer_auth_middleware(request: Request, call_next: Any) -> Any:
+        if request.url.path.rstrip("/") == "/mcp" and request.method != "OPTIONS":
+            token = extract_bearer_token(request.headers.get("authorization"))
+            if not token:
+                return JSONResponse(
+                    status_code=401,
+                    content={"detail": "Missing Authorization: Bearer <token> header for /mcp"},
+                )
+            ctx = await resolve_bearer_token(token)
+            if ctx is None:
+                return JSONResponse(
+                    status_code=401,
+                    content={"detail": "Invalid or expired Bearer token"},
+                )
+            cv_token = set_current_auth(ctx)
+            try:
+                return await call_next(request)
+            finally:
+                reset_current_auth(cv_token)
+        return await call_next(request)
+
+    @app.get("/health", tags=["system"])
+    async def health() -> dict[str, Any]:
+        pool = get_pool()
+        async with pool.acquire() as conn:
+            rest_count = await conn.fetchval("SELECT COUNT(*) FROM restaurants")
+            dish_count = await conn.fetchval("SELECT COUNT(*) FROM dishes")
+        return {
+            "status": "ok",
+            "restaurants": int(rest_count),
+            "dishes": int(dish_count),
+        }
+
+    app.include_router(auth_router)
+    app.include_router(commerce_router)
+
+    # Mount at "/" LAST so MCP's internal "/mcp" route serves at exactly "/mcp" (not "/mcp/mcp")
+    app.mount("/", mcp_http_app)
+    return app
+
+
+app = create_app()
