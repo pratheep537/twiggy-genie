@@ -20,7 +20,7 @@ class Settings(BaseSettings):
     database_app_url: str = ""
 
     llm_provider: str = "gemini"
-    llm_model: str = "gemini-2.5-flash"
+    llm_model: str = "gemini-3.8-flash"
     llm_api_key: str = ""
 
     app_env: str = "development"

@@ -20,6 +20,7 @@ from app.config import get_settings
 from app.db import close_db_pool, get_pool, init_db_pool
 from app.mcp_server import create_mcp_http_app, mcp
 from app.routes.auth import router as auth_router
+from app.routes.chat import router as chat_router
 from app.routes.commerce import router as commerce_router
 
 # IMPORTANT (MCP SDK v2): build streamable_http_app BEFORE lifespan calls mcp.session_manager.run()
@@ -40,7 +41,7 @@ def create_app() -> FastAPI:
     settings = get_settings()
     app = FastAPI(
         title="Twiggy Genie API & MCP Server",
-        version="0.2.0",
+        version="0.3.0",
         lifespan=lifespan,
     )
 
@@ -90,6 +91,7 @@ def create_app() -> FastAPI:
 
     app.include_router(auth_router)
     app.include_router(commerce_router)
+    app.include_router(chat_router)
 
     # Mount at "/" LAST so MCP's internal "/mcp" route serves at exactly "/mcp" (not "/mcp/mcp")
     app.mount("/", mcp_http_app)
