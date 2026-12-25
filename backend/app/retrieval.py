@@ -30,13 +30,27 @@ _QUERY_NOISE = re.compile(
 )
 
 
+_KEEP_PLURAL = {"fries", "cookies", "brownies"}
+
+
+def _singularize_token(token: str) -> str:
+    low = token.lower()
+    if low in _KEEP_PLURAL:
+        return token
+    if low.endswith("ies") and len(low) > 5:
+        return token[:-3] + "y"
+    if low.endswith("s") and len(low) > 3 and not low.endswith(("ss", "us", "is")):
+        return token[:-1]
+    return token
+
+
 def extract_food_keywords(raw_query: str | None) -> str:
-    """Keep food/restaurant terms and strip conversational filler for FTS."""
+    """Keep food/restaurant terms, singularize plurals, and strip filler for FTS."""
     if not raw_query:
         return ""
     cleaned = re.sub(r"[^\w\s]", " ", raw_query)
     cleaned = _QUERY_NOISE.sub(" ", cleaned)
-    tokens = [t for t in cleaned.split() if len(t) >= 2 and not t.isdigit()]
+    tokens = [_singularize_token(t) for t in cleaned.split() if len(t) >= 2 and not t.isdigit()]
     return " ".join(tokens[:8])
 
 
@@ -109,7 +123,7 @@ async def search_restaurants_and_dishes(
     if keywords or raw_query_clean:
         params.append(keywords or raw_query_clean)
         kw_idx = len(params)
-        params.append(f"%{raw_query_clean}%")
+        params.append(f"%{keywords or raw_query_clean}%")
         like_idx = len(params)
         rank_expr = (
             f"(ts_rank(r.search_tsv, plainto_tsquery('simple', ${kw_idx})) * 1.2 + "
