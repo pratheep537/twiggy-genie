@@ -22,6 +22,7 @@ async def init_db_pool(dsn: str | None = None) -> asyncpg.Pool:
         max_size=10,
         command_timeout=30,
         statement_cache_size=0,
+        max_inactive_connection_lifetime=60,
     )
     return _pool
 
