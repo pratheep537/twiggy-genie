@@ -82,6 +82,7 @@ export const CUISINE_CATEGORIES = [
     gradient: 'from-[#FFF1E6] to-[#FFE0C2]',
     accent: '#D95D00',
     emoji: '🍛',
+    image: '/images/cuisine-biryani.jpg',
   },
   {
     name: 'South Indian',
@@ -89,6 +90,7 @@ export const CUISINE_CATEGORIES = [
     gradient: 'from-[#EBF8F2] to-[#D1F0E1]',
     accent: '#0F8A65',
     emoji: '🥘',
+    image: '/images/cuisine-south-indian.jpg',
   },
   {
     name: 'North Indian',
@@ -96,6 +98,7 @@ export const CUISINE_CATEGORIES = [
     gradient: 'from-[#FEF3E2] to-[#FDE2B8]',
     accent: '#B45309',
     emoji: '🍲',
+    image: '/images/cuisine-north-indian.jpg',
   },
   {
     name: 'Chinese',
@@ -103,6 +106,7 @@ export const CUISINE_CATEGORIES = [
     gradient: 'from-[#FEECEC] to-[#FDD5D5]',
     accent: '#C81E1E',
     emoji: '🥡',
+    image: '/images/cuisine-chinese.jpg',
   },
   {
     name: 'Street Food',
@@ -110,6 +114,7 @@ export const CUISINE_CATEGORIES = [
     gradient: 'from-[#FFF7E6] to-[#FFE8B6]',
     accent: '#C27803',
     emoji: '🥟',
+    image: '/images/cuisine-street-food.jpg',
   },
   {
     name: 'Healthy',
@@ -117,6 +122,7 @@ export const CUISINE_CATEGORIES = [
     gradient: 'from-[#ECFDF5] to-[#D1FAE5]',
     accent: '#047857',
     emoji: '🥗',
+    image: '/images/cuisine-healthy.jpg',
   },
   {
     name: 'Desserts',
@@ -124,6 +130,7 @@ export const CUISINE_CATEGORIES = [
     gradient: 'from-[#FDF2F8] to-[#FCE7F3]',
     accent: '#BE185D',
     emoji: '🍨',
+    image: '/images/cuisine-desserts.jpg',
   },
   {
     name: 'Seafood',
@@ -131,11 +138,71 @@ export const CUISINE_CATEGORIES = [
     gradient: 'from-[#EFF6FF] to-[#DBEAFE]',
     accent: '#1D4ED8',
     emoji: '🍤',
+    image: '/images/cuisine-seafood.jpg',
   },
 ]
 
+const DISH_IMAGE_RULES = [
+  ['masala dosa', '/images/cuisine-south-indian.jpg'],
+  ['dosa', '/images/dish-dosa.jpg'],
+  ['idli', '/images/dish-idli.jpg'],
+  ['vada pav', '/images/dish-vada-pav.jpg'],
+  ['vada', '/images/dish-vada.jpg'],
+  ['upma', '/images/dish-upma.jpg'],
+  ['lemon rice', '/images/dish-lemon-rice.jpg'],
+  ['chettinad', '/images/dish-chettinad-chicken.jpg'],
+  ['manchurian', '/images/dish-manchurian.jpg'],
+  ['kung pao', '/images/dish-kung-pao.jpg'],
+  ['chilli paneer', '/images/dish-paneer-curry.jpg'],
+  ['fried rice', '/images/dish-fried-rice.jpg'],
+  ['noodle', '/images/cuisine-chinese.jpg'],
+  ['biryani', '/images/cuisine-biryani.jpg'],
+  ['pav bhaji', '/images/dish-pav-bhaji.jpg'],
+  ['pani puri', '/images/cuisine-street-food.jpg'],
+  ['dabeli', '/images/dish-dabeli.jpg'],
+  ['bhel', '/images/dish-bhel-puri.jpg'],
+  ['kathi roll', '/images/dish-kathi-roll.jpg'],
+  ['chaat', '/images/dish-chaat.jpg'],
+  ['khichdi', '/images/dish-khichdi.jpg'],
+  ['salad', '/images/dish-salad.jpg'],
+  ['bowl', '/images/dish-salad.jpg'],
+  ['rasmalai', '/images/dish-rasmalai.jpg'],
+  ['custard', '/images/dish-custard.jpg'],
+  ['chikki', '/images/dish-chikki.jpg'],
+  ['gulab jamun', '/images/cuisine-desserts.jpg'],
+  ['brownie', '/images/dish-brownie.jpg'],
+  ['jeera rice', '/images/dish-jeera-rice.jpg'],
+  ['chole', '/images/dish-chole-bhature.jpg'],
+  ['dal makhani', '/images/dish-dal-makhani.jpg'],
+  ['paratha', '/images/dish-aloo-paratha.jpg'],
+  ['rogan josh', '/images/dish-rogan-josh.jpg'],
+  ['butter chicken', '/images/dish-butter-chicken.jpg'],
+  ['paneer', '/images/dish-paneer-curry.jpg'],
+  ['thali', '/images/dish-thali.jpg'],
+  ['fish fry', '/images/dish-fish-fry.jpg'],
+  ['crab', '/images/dish-crab.jpg'],
+  ['prawn', '/images/cuisine-seafood.jpg'],
+]
+
+export function getDishImage(dishName = '', cuisine = '') {
+  const low = String(dishName || '').toLowerCase()
+  for (const [needle, src] of DISH_IMAGE_RULES) {
+    if (low.includes(needle)) return src
+  }
+  return getCuisineVisual(cuisine).image
+}
+
+export function getRestaurantImage(restaurant = {}) {
+  const firstDish = restaurant?.matching_dishes?.[0]?.name
+  if (firstDish) {
+    return getDishImage(firstDish, restaurant.cuisine)
+  }
+  return getCuisineVisual(restaurant?.cuisine).image
+}
+
 export const QUICK_FILTER_CHIPS = [
   { id: 'under300', label: 'Under ₹300', patch: { max_price: 300 } },
+  { id: 'under500', label: 'Under ₹500', patch: { max_price: 500 } },
   { id: 'topRated', label: 'Top Rated 4.3+', patch: { min_rating: 4.3 } },
   { id: 'fast', label: 'Fast Delivery < 30m', patch: { max_eta_minutes: 30 } },
   { id: 'spicy', label: 'Spicy', patch: { min_spice_level: 3 } },
@@ -194,6 +261,7 @@ export function getCuisineVisual(cuisine = '') {
       gradient: 'from-[#FFF4EB] to-[#FFE2CC]',
       accent: '#FC8019',
       emoji: '🍽️',
+      image: '/images/dish-thali.jpg',
     }
   )
 }

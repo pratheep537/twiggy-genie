@@ -386,7 +386,6 @@ export default function GenieDrawer({
             {profile.allergens?.length
               ? ` • No ${profile.allergens.map(allergenLabel).join(', ')}`
               : ''}
-            {' '}• {formatRupees(profile.budget)}
           </span>
         </div>
 

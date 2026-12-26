@@ -14,7 +14,7 @@ import {
   allergenLabel,
   dietLabel,
   formatRupees,
-  getCuisineVisual,
+  getRestaurantImage,
   priceBandLabel,
 } from '../constants'
 import { DietaryMark } from './FoodBadges'
@@ -111,7 +111,7 @@ export default function RestaurantGrid({
               ) : (
                 ' preferences'
               )}
-              . Budget target: <strong className="font-bold text-white">{formatRupees(profile.budget)}</strong>.
+              . Filter by price anytime or ask Genie in chat.
             </p>
 
             <div className="pt-1 flex flex-wrap items-center gap-3">
@@ -133,28 +133,30 @@ export default function RestaurantGrid({
             </div>
           </div>
 
-          {/* Warm Visual Card Cluster */}
-          <div className="hidden md:grid grid-cols-2 gap-3 shrink-0 w-[230px]" aria-hidden="true">
-            <div className="rounded-2xl bg-white/15 backdrop-blur-sm border border-white/20 p-3.5 text-center transform -rotate-2">
-              <div className="text-3xl mb-1">🍛</div>
-              <div className="text-xs font-bold">Hyderabadi</div>
-              <div className="text-[10px] text-orange-100">Verified safe</div>
-            </div>
-            <div className="rounded-2xl bg-white/15 backdrop-blur-sm border border-white/20 p-3.5 text-center transform rotate-2 translate-y-3">
-              <div className="text-3xl mb-1">🥘</div>
-              <div className="text-xs font-bold">South Indian</div>
-              <div className="text-[10px] text-orange-100">Fast ETA</div>
-            </div>
-            <div className="rounded-2xl bg-white/15 backdrop-blur-sm border border-white/20 p-3.5 text-center transform rotate-1">
-              <div className="text-3xl mb-1">🥟</div>
-              <div className="text-xs font-bold">Street Food</div>
-              <div className="text-[10px] text-orange-100">Under ₹300</div>
-            </div>
-            <div className="rounded-2xl bg-white/15 backdrop-blur-sm border border-white/20 p-3.5 text-center transform -rotate-1 translate-y-3">
-              <div className="text-3xl mb-1">🛡️</div>
-              <div className="text-xs font-bold">MCP Guard</div>
-              <div className="text-[10px] text-orange-100">Double Confirm</div>
-            </div>
+          {/* Real Food Photo Cluster */}
+          <div className="hidden md:grid grid-cols-2 gap-3 shrink-0 w-[236px]" aria-hidden="true">
+            {[
+              { img: '/images/cuisine-biryani.jpg', title: 'Biryani', sub: 'Verified safe', tilt: '-rotate-2' },
+              { img: '/images/cuisine-south-indian.jpg', title: 'South Indian', sub: 'Fast ETA', tilt: 'rotate-2 translate-y-3' },
+              { img: '/images/cuisine-street-food.jpg', title: 'Street Food', sub: 'Under ₹300', tilt: 'rotate-1' },
+              { img: '/images/cuisine-desserts.jpg', title: 'Desserts', sub: 'Fresh daily', tilt: '-rotate-1 translate-y-3' },
+            ].map((card) => (
+              <div
+                key={card.title}
+                className={`relative rounded-2xl overflow-hidden border border-white/30 shadow-lg h-24 transform ${card.tilt}`}
+              >
+                <img
+                  src={card.img}
+                  alt=""
+                  className="w-full h-full object-cover"
+                  loading="lazy"
+                />
+                <div className="absolute inset-0 bg-gradient-to-t from-slate-950/75 via-slate-950/15 to-transparent p-2 flex flex-col justify-end">
+                  <div className="text-[11px] font-bold leading-tight text-white">{card.title}</div>
+                  <div className="text-[9px] text-orange-100">{card.sub}</div>
+                </div>
+              </div>
+            ))}
           </div>
         </div>
       </section>
@@ -186,15 +188,18 @@ export default function RestaurantGrid({
                 className={`group flex flex-col items-center gap-2 shrink-0 cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#FC8019] rounded-2xl p-1`}
               >
                 <div
-                  className={`w-[72px] h-[72px] sm:w-20 sm:h-20 rounded-2xl bg-gradient-to-br ${cat.gradient} flex items-center justify-center text-3xl sm:text-[34px] border-2 transition-all duration-200 ${
+                  className={`relative w-[76px] h-[76px] sm:w-[86px] sm:h-[86px] rounded-2xl overflow-hidden bg-gradient-to-br ${cat.gradient} border-2 transition-all duration-200 ${
                     active
                       ? 'border-[#FC8019] shadow-md shadow-orange-200 scale-105'
                       : 'border-white shadow-xs group-hover:scale-105 group-hover:shadow-md'
                   }`}
                 >
-                  <span role="img" aria-hidden="true">
-                    {cat.emoji}
-                  </span>
+                  <img
+                    src={cat.image}
+                    alt={cat.label}
+                    className="w-full h-full object-cover"
+                    loading="lazy"
+                  />
                 </div>
                 <span
                   className={`text-xs font-semibold whitespace-nowrap ${
@@ -319,7 +324,7 @@ export default function RestaurantGrid({
         {!loading && !error && restaurants.length > 0 && (
           <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-5">
             {restaurants.map((rest) => {
-              const visual = getCuisineVisual(rest.cuisine)
+              const photo = getRestaurantImage(rest)
               const topDishes = (rest.matching_dishes || []).slice(0, 3)
 
               return (
@@ -329,10 +334,19 @@ export default function RestaurantGrid({
                   onClick={() => onSelectRestaurant(rest)}
                   className="group text-left bg-white rounded-2xl border border-slate-200/80 overflow-hidden shadow-[0_1px_3px_rgba(15,23,42,0.04)] hover:shadow-[0_12px_28px_rgba(15,23,42,0.08)] hover:border-orange-200 hover:-translate-y-0.5 transition-all duration-200 flex flex-col cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#FC8019]"
                 >
-                  {/* Warm Visual Header */}
-                  <div
-                    className={`relative h-36 bg-gradient-to-br ${visual.gradient} p-4 flex flex-col justify-between overflow-hidden`}
-                  >
+                  {/* Real Restaurant Food Photo Header */}
+                  <div className="relative h-40 bg-slate-100 p-3.5 flex flex-col justify-between overflow-hidden">
+                    <img
+                      src={photo}
+                      alt={`${rest.name} — ${rest.cuisine}`}
+                      className="absolute inset-0 w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
+                      loading="lazy"
+                    />
+                    <div
+                      className="absolute inset-0 bg-gradient-to-t from-slate-950/70 via-slate-950/10 to-slate-950/35 pointer-events-none"
+                      aria-hidden="true"
+                    />
+
                     <div className="flex items-center justify-between gap-2 relative z-10">
                       <span
                         className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold shadow-xs ${
@@ -360,17 +374,10 @@ export default function RestaurantGrid({
                         <Store className="w-3 h-3" />
                         {rest.cuisine}
                       </span>
-                      <span className="text-[11px] font-bold text-slate-700 bg-white/90 px-2 py-0.5 rounded-md">
+                      <span className="text-[11px] font-bold text-slate-800 bg-white/95 px-2 py-0.5 rounded-md shadow-xs">
                         {priceBandLabel(rest.price_band)}
                       </span>
                     </div>
-
-                    <span
-                      className="text-[76px] leading-none absolute right-3 top-1/2 -translate-y-1/2 opacity-90 group-hover:scale-110 transition-transform duration-300 select-none drop-shadow-sm"
-                      aria-hidden="true"
-                    >
-                      {visual.emoji}
-                    </span>
                   </div>
 
                   {/* Body */}

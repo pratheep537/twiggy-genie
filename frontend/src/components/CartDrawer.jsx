@@ -17,7 +17,7 @@ import {
   previewOrder,
   updateCartItem,
 } from '../api/client'
-import { formatRupees, formatTimeShort, formatWarningText } from '../constants'
+import { formatRupees, formatTimeShort, formatWarningText, getDishImage } from '../constants'
 import { DietaryMark } from './FoodBadges'
 import ModalShell from './ModalShell'
 
@@ -218,18 +218,24 @@ export default function CartDrawer({
                   const busy = busyDishId === item.dish_id
                   return (
                     <div key={item.dish_id} className="p-3.5 flex items-center justify-between gap-3">
-                      <div className="flex items-start gap-2.5 min-w-0 flex-1">
-                        <div className="mt-0.5">
-                          <DietaryMark
-                            vegType={item.veg_type}
-                            jainFriendly={item.jain_friendly}
-                            size="sm"
-                          />
-                        </div>
+                      <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                        <img
+                          src={getDishImage(item.name, cart.restaurant?.cuisine)}
+                          alt={item.name}
+                          className="w-11 h-11 rounded-lg object-cover border border-slate-200/70 shrink-0"
+                          loading="lazy"
+                        />
                         <div className="min-w-0">
-                          <p className="text-[13px] font-semibold text-slate-900 truncate">
-                            {item.name}
-                          </p>
+                          <div className="flex items-center gap-1.5">
+                            <DietaryMark
+                              vegType={item.veg_type}
+                              jainFriendly={item.jain_friendly}
+                              size="sm"
+                            />
+                            <p className="text-[13px] font-semibold text-slate-900 truncate">
+                              {item.name}
+                            </p>
+                          </div>
                           <p className="text-[11px] text-slate-500">
                             {formatRupees(item.unit_price_rupees)} each
                           </p>
@@ -294,25 +300,16 @@ export default function CartDrawer({
                 </div>
               </div>
 
-              {/* Budget / High-Value Guardrail Status */}
-              {(cart.over_user_budget || cart.requires_high_value_confirm) && (
+              {/* High-Value Guardrail Status */}
+              {cart.requires_high_value_confirm && (
                 <div className="rounded-2xl bg-amber-50 border border-amber-200 p-3.5 space-y-1.5 text-xs text-amber-900">
                   <div className="flex items-center gap-1.5 font-bold">
                     <ShieldAlert className="w-4 h-4 text-amber-600" />
-                    Guardrail Check
+                    High-Value Order Check
                   </div>
-                  {cart.over_user_budget && (
-                    <p>
-                      Total {formatRupees(cart.total_rupees)} exceeds your profile budget of{' '}
-                      {formatRupees(profile.budget)}.
-                    </p>
-                  )}
-                  {cart.requires_high_value_confirm && (
-                    <p className="font-semibold text-[#B45309]">
-                      High-value order (&gt;₹2,000): double confirmation will be required after
-                      previewing.
-                    </p>
-                  )}
+                  <p className="font-semibold text-[#B45309]">
+                    Orders above ₹2,000 require an extra confirmation after previewing.
+                  </p>
                 </div>
               )}
 
@@ -334,16 +331,19 @@ export default function CartDrawer({
                     <span>Expires {formatTimeShort(preview.expires_at)}</span>
                   </div>
 
-                  {preview.warnings && preview.warnings.length > 0 && (
-                    <ul className="space-y-1.5 rounded-xl bg-amber-50 border border-amber-200 p-3 text-[11px] text-amber-900">
-                      {preview.warnings.map((w, i) => (
-                        <li key={i} className="flex items-start gap-1.5">
-                          <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
-                          <span>{formatWarningText(w)}</span>
-                        </li>
-                      ))}
-                    </ul>
-                  )}
+                  {preview.warnings &&
+                    preview.warnings.filter((w) => !/profile budget/i.test(w)).length > 0 && (
+                      <ul className="space-y-1.5 rounded-xl bg-amber-50 border border-amber-200 p-3 text-[11px] text-amber-900">
+                        {preview.warnings
+                          .filter((w) => !/profile budget/i.test(w))
+                          .map((w, i) => (
+                            <li key={i} className="flex items-start gap-1.5">
+                              <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
+                              <span>{formatWarningText(w)}</span>
+                            </li>
+                          ))}
+                      </ul>
+                    )}
 
                   {needsDoubleConfirm && (
                     <label className="flex items-start gap-2.5 p-3 rounded-xl bg-red-50 border border-red-200 cursor-pointer">

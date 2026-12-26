@@ -7,7 +7,6 @@ import {
   PROFILE_PRESETS,
   allergenLabel,
   dietLabel,
-  formatRupees,
 } from '../constants'
 import ModalShell from './ModalShell'
 
@@ -46,11 +45,6 @@ export default function ProfileModal({ open, profile, onClose, onSave }) {
 
   const handleSubmit = async (e) => {
     e.preventDefault()
-    const numericBudget = Number(form.budget)
-    if (!numericBudget || numericBudget < 100) {
-      setError('Budget must be at least ₹100.')
-      return
-    }
     setSaving(true)
     setError('')
     try {
@@ -58,7 +52,7 @@ export default function ProfileModal({ open, profile, onClose, onSave }) {
         city: form.city,
         diet: form.diet,
         allergens: form.allergens,
-        budget: Math.round(numericBudget),
+        budget: Number(form.budget) || 500,
         address: form.address?.trim() || `Central ${form.city}`,
       })
       onClose()
@@ -121,7 +115,6 @@ export default function ProfileModal({ open, profile, onClose, onSave }) {
                 const selected =
                   form.city === preset.city &&
                   form.diet === preset.diet &&
-                  Number(form.budget) === preset.budget &&
                   form.allergens.slice().sort().join(',') ===
                     preset.allergens.slice().sort().join(',')
 
@@ -146,7 +139,7 @@ export default function ProfileModal({ open, profile, onClose, onSave }) {
                     </div>
                     <p className="text-[11px] text-slate-500 mt-1 flex items-center gap-1">
                       <MapPin className="w-3 h-3 text-[#FC8019]" />
-                      {preset.city} • {dietLabel(preset.diet)} • {formatRupees(preset.budget)}
+                      {preset.city} • {dietLabel(preset.diet)}
                     </p>
                     <p className="text-[10px] text-slate-500 mt-1">{preset.tagline}</p>
                   </button>
@@ -159,35 +152,20 @@ export default function ProfileModal({ open, profile, onClose, onSave }) {
 
           {/* Custom Form */}
           <div className="space-y-4">
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <label className="block space-y-1.5">
-                <span className="text-xs font-bold text-slate-700">City</span>
-                <select
-                  value={form.city}
-                  onChange={(e) => setForm((prev) => ({ ...prev, city: e.target.value }))}
-                  className="w-full h-10 rounded-xl border border-slate-200 bg-[#F5F6F8] px-3 text-sm font-medium text-slate-900 focus:bg-white focus:border-[#FC8019] focus:outline-none"
-                >
-                  {CITIES.map((city) => (
-                    <option key={city} value={city}>
-                      {city}
-                    </option>
-                  ))}
-                </select>
-              </label>
-
-              <label className="block space-y-1.5">
-                <span className="text-xs font-bold text-slate-700">Budget Target (₹)</span>
-                <input
-                  type="number"
-                  min={100}
-                  max={50000}
-                  step={50}
-                  value={form.budget}
-                  onChange={(e) => setForm((prev) => ({ ...prev, budget: e.target.value }))}
-                  className="w-full h-10 rounded-xl border border-slate-200 bg-[#F5F6F8] px-3 text-sm font-semibold text-slate-900 focus:bg-white focus:border-[#FC8019] focus:outline-none"
-                />
-              </label>
-            </div>
+            <label className="block space-y-1.5">
+              <span className="text-xs font-bold text-slate-700">City</span>
+              <select
+                value={form.city}
+                onChange={(e) => setForm((prev) => ({ ...prev, city: e.target.value }))}
+                className="w-full h-10 rounded-xl border border-slate-200 bg-[#F5F6F8] px-3 text-sm font-medium text-slate-900 focus:bg-white focus:border-[#FC8019] focus:outline-none"
+              >
+                {CITIES.map((city) => (
+                  <option key={city} value={city}>
+                    {city}
+                  </option>
+                ))}
+              </select>
+            </label>
 
             <div className="space-y-1.5">
               <span className="text-xs font-bold text-slate-700">Dietary Rule</span>

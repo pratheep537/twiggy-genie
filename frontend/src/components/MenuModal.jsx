@@ -16,7 +16,13 @@ import {
   getRestaurantMenu,
   updateCartItem,
 } from '../api/client'
-import { formatRupees, getCuisineVisual, priceBandLabel } from '../constants'
+import {
+  formatRupees,
+  getCuisineVisual,
+  getDishImage,
+  getRestaurantImage,
+  priceBandLabel,
+} from '../constants'
 import { AllergenTags, DietaryMark, SpiceMeter } from './FoodBadges'
 import ModalShell from './ModalShell'
 
@@ -115,6 +121,7 @@ export default function MenuModal({
   const blockedCount = dishes.length - safeCount
   const visibleDishes = showSafeOnly ? dishes.filter((d) => d.safe_for_user) : dishes
   const visual = getCuisineVisual(menu?.cuisine || restaurant?.cuisine)
+  const heroPhoto = getRestaurantImage(restaurant || menu)
 
   const cartFromThisRestaurant =
     cart && !cart.empty && cart.restaurant?.restaurant_id === restaurantId
@@ -140,8 +147,12 @@ export default function MenuModal({
           </button>
 
           <div className="flex items-start gap-4 pr-10">
-            <div className="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl bg-white/90 shadow-sm flex items-center justify-center text-3xl sm:text-4xl shrink-0">
-              {visual.emoji}
+            <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl overflow-hidden bg-white shadow-md border-2 border-white shrink-0">
+              <img
+                src={heroPhoto || visual.image}
+                alt={menu?.name || restaurant?.name}
+                className="w-full h-full object-cover"
+              />
             </div>
             <div className="min-w-0 space-y-1.5">
               <div className="flex flex-wrap items-center gap-2">
@@ -270,17 +281,33 @@ export default function MenuModal({
               const safe = Boolean(dish.safe_for_user)
               const qty = getQtyInCart(dish.dish_id)
               const isBusy = busyDishId === dish.dish_id
+              const dishPhoto = getDishImage(dish.name, menu?.cuisine || restaurant?.cuisine)
 
               return (
                 <div
                   key={dish.dish_id}
-                  className={`rounded-2xl p-4 border transition-all flex flex-col sm:flex-row sm:items-center justify-between gap-4 ${
+                  className={`rounded-2xl p-3.5 sm:p-4 border transition-all flex flex-col sm:flex-row sm:items-center justify-between gap-4 ${
                     safe
                       ? 'bg-white border-slate-200/80 hover:border-orange-200 shadow-[0_1px_2px_rgba(15,23,42,0.03)]'
                       : 'bg-red-50/40 border-red-200/70 opacity-85'
                   }`}
                 >
-                  <div className="min-w-0 space-y-1.5 flex-1">
+                  <div className="flex items-start gap-3.5 min-w-0 flex-1">
+                    <div className="relative w-20 h-20 sm:w-24 sm:h-24 rounded-xl overflow-hidden bg-slate-100 shrink-0 border border-slate-200/60">
+                      <img
+                        src={dishPhoto}
+                        alt={dish.name}
+                        className={`w-full h-full object-cover ${safe ? '' : 'grayscale opacity-75'}`}
+                        loading="lazy"
+                      />
+                      {!safe && (
+                        <div className="absolute inset-0 bg-red-950/35 flex items-center justify-center">
+                          <Lock className="w-5 h-5 text-white drop-shadow" />
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="min-w-0 space-y-1.5 flex-1">
                     <div className="flex flex-wrap items-center gap-2">
                       <DietaryMark
                         vegType={dish.veg_type}
@@ -324,6 +351,7 @@ export default function MenuModal({
                         <span>{String(dish.blocked_reason).replace(/\?(?=\d)/g, '₹')}</span>
                       </div>
                     )}
+                    </div>
                   </div>
 
                   {/* Action column */}

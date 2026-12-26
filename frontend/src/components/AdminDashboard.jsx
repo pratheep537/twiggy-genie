@@ -6,7 +6,6 @@ import {
   RefreshCw,
   Search,
   ShieldAlert,
-  ShieldCheck,
   Store,
   TrendingUp,
   Users,
@@ -20,6 +19,7 @@ import {
   setAdminRestaurantOpen,
 } from '../api/client'
 import { CITIES, formatRupees, formatTimeShort } from '../constants'
+import TwiggyLogo from './TwiggyLogo'
 
 function KpiCard({ label, value, hint, icon: Icon, accent = 'orange' }) {
   const accentMap = {
@@ -176,9 +176,7 @@ export default function AdminDashboard({ user, onLogout }) {
       <header className="sticky top-0 z-30 bg-slate-900 text-white border-b border-slate-800 shadow-sm">
         <div className="max-w-[1440px] mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
-            <span className="w-9 h-9 rounded-xl bg-[#FC8019] text-white flex items-center justify-center shrink-0">
-              <ShieldCheck className="w-5 h-5" />
-            </span>
+            <TwiggyLogo className="w-9 h-9" />
             <div className="min-w-0">
               <div className="flex items-center gap-2">
                 <span className="font-display text-lg font-extrabold tracking-tight">

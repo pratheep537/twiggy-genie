@@ -10,7 +10,8 @@ import {
   UserRound,
   X,
 } from 'lucide-react'
-import { allergenLabel, dietLabel, formatRupees } from '../constants'
+import { allergenLabel, dietLabel } from '../constants'
+import TwiggyLogo from './TwiggyLogo'
 
 export default function Navbar({
   profile,
@@ -55,16 +56,7 @@ export default function Navbar({
               className="flex items-center gap-2 shrink-0 group cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#FC8019] rounded-xl"
               aria-label="Twiggy Genie Home"
             >
-              <span className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-gradient-to-br from-[#FC8019] to-[#FF9B42] flex items-center justify-center shadow-sm shadow-orange-200 group-hover:scale-105 transition-transform">
-                <svg
-                  viewBox="0 0 24 24"
-                  className="w-5 h-5 sm:w-6 sm:h-6 text-white"
-                  fill="currentColor"
-                  aria-hidden="true"
-                >
-                  <path d="M12 2.2c-4.3 0-7.8 3.3-7.8 7.5 0 4.5 5.2 9.6 7.1 11.4a1 1 0 0 0 1.4 0c1.9-1.8 7.1-6.9 7.1-11.4 0-4.2-3.5-7.5-7.8-7.5Zm0 10.6a3.1 3.1 0 1 1 0-6.2 3.1 3.1 0 0 1 0 6.2Z" />
-                </svg>
-              </span>
+              <TwiggyLogo className="w-9 h-9 sm:w-10 sm:h-10 shadow-orange-200 group-hover:scale-105 transition-transform" />
               <span className="flex flex-col leading-none text-left">
                 <span className="font-display text-lg sm:text-[21px] font-extrabold tracking-tight text-slate-900">
                   twiggy
@@ -82,7 +74,7 @@ export default function Navbar({
               type="button"
               onClick={onOpenProfile}
               className="flex items-center gap-2 px-2.5 sm:px-3 py-1.5 rounded-xl hover:bg-slate-50 border border-transparent hover:border-slate-200 transition-colors min-w-0 cursor-pointer text-left"
-              title="Switch city, diet, allergens, or budget"
+              title="Switch city, diet, or allergens"
             >
               <div className="min-w-0">
                 <div className="flex items-center gap-1 text-sm font-bold text-slate-900">
@@ -95,8 +87,6 @@ export default function Navbar({
                   <span className="text-slate-700 font-semibold">{dietLabel(profile.diet)}</span>
                   <span className="text-slate-300">•</span>
                   <span className="truncate">{allergenSummary}</span>
-                  <span className="text-slate-300">•</span>
-                  <span className="text-slate-700">{formatRupees(profile.budget)}</span>
                 </div>
               </div>
               <span className="hidden xl:inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-50 text-[#0F8A65] border border-emerald-200/80 shrink-0">
