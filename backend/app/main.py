@@ -21,6 +21,7 @@ from app.auth import (
 from app.config import get_settings
 from app.db import close_db_pool, get_pool, init_db_pool
 from app.mcp_server import create_mcp_http_app, mcp
+from app.routes.admin import router as admin_router
 from app.routes.auth import router as auth_router
 from app.routes.chat import router as chat_router
 from app.routes.commerce import router as commerce_router
@@ -102,6 +103,7 @@ def create_app() -> FastAPI:
         }
 
     app.include_router(auth_router)
+    app.include_router(admin_router)
     app.include_router(commerce_router)
     app.include_router(chat_router)
 

@@ -1,9 +1,10 @@
 import { DEFAULT_PROFILE } from '../constants'
 
-const STORAGE_KEY = 'twiggy_genie_session_v1'
+const STORAGE_KEY = 'twiggy_genie_session_v2'
+const LEGACY_STORAGE_KEY = 'twiggy_genie_session_v1'
 
 let sessionCache = loadStoredSession()
-let bootstrapPromise = null
+let authExpiredHandler = null
 
 export class ApiError extends Error {
   constructor(message, { status = 500, code = 'API_ERROR', detail = null } = {}) {
@@ -15,13 +16,36 @@ export class ApiError extends Error {
   }
 }
 
+export function setAuthExpiredHandler(fn) {
+  authExpiredHandler = fn
+}
+
 export function loadStoredSession() {
   try {
     const raw = localStorage.getItem(STORAGE_KEY)
-    if (!raw) return null
-    const parsed = JSON.parse(raw)
-    if (parsed && typeof parsed.token === 'string' && parsed.profile) {
-      return parsed
+    if (raw) {
+      const parsed = JSON.parse(raw)
+      if (parsed && typeof parsed.token === 'string' && parsed.profile) {
+        return {
+          token: parsed.token,
+          profile: parsed.profile,
+          user: parsed.user || { role: 'customer', email: null, isGuest: true },
+          authMode: parsed.authMode || (parsed.user?.role === 'admin' ? 'admin' : 'guest'),
+        }
+      }
+    }
+    // Migrate v1 guest token if present
+    const legacy = localStorage.getItem(LEGACY_STORAGE_KEY)
+    if (legacy) {
+      const parsed = JSON.parse(legacy)
+      if (parsed && typeof parsed.token === 'string' && parsed.profile) {
+        return {
+          token: parsed.token,
+          profile: parsed.profile,
+          user: { role: 'customer', email: null, isGuest: true },
+          authMode: 'guest',
+        }
+      }
     }
   } catch {
     // Ignore storage parse failures
@@ -33,9 +57,24 @@ function saveStoredSession(session) {
   sessionCache = session
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(session))
+    localStorage.removeItem(LEGACY_STORAGE_KEY)
   } catch {
     // Ignore quota errors
   }
+}
+
+export function clearStoredSession() {
+  sessionCache = null
+  try {
+    localStorage.removeItem(STORAGE_KEY)
+    localStorage.removeItem(LEGACY_STORAGE_KEY)
+  } catch {
+    // Ignore storage failures
+  }
+}
+
+export function getStoredSession() {
+  return sessionCache
 }
 
 export function getStoredProfile() {
@@ -44,6 +83,16 @@ export function getStoredProfile() {
 
 export function getStoredToken() {
   return sessionCache?.token || null
+}
+
+function profileFromUser(user, fallback = DEFAULT_PROFILE) {
+  return {
+    city: user?.city || fallback.city,
+    diet: user?.diet || fallback.diet,
+    allergens: Array.isArray(user?.allergens) ? user.allergens : [],
+    budget: Math.max(100, Number(user?.budget) || fallback.budget),
+    address: user?.address || `Central ${user?.city || fallback.city}`,
+  }
 }
 
 function parseErrorPayload(payload, status) {
@@ -73,13 +122,7 @@ function parseErrorPayload(payload, status) {
 }
 
 export async function createProfileSession(profile) {
-  const cleanProfile = {
-    city: profile.city || DEFAULT_PROFILE.city,
-    diet: profile.diet || DEFAULT_PROFILE.diet,
-    allergens: Array.isArray(profile.allergens) ? profile.allergens : [],
-    budget: Math.max(100, Number(profile.budget) || DEFAULT_PROFILE.budget),
-    address: profile.address || `Central ${profile.city || DEFAULT_PROFILE.city}`,
-  }
+  const cleanProfile = profileFromUser(profile, DEFAULT_PROFILE)
 
   const res = await fetch('/api/eval/token', {
     method: 'POST',
@@ -93,33 +136,151 @@ export async function createProfileSession(profile) {
   }
 
   const data = await res.json()
-  const session = { token: data.token, profile: cleanProfile }
+  const session = {
+    token: data.token,
+    profile: cleanProfile,
+    user: { role: 'customer', email: null, isGuest: true, ...cleanProfile },
+    authMode: 'guest',
+  }
   saveStoredSession(session)
   return session
 }
 
-export async function ensureSession(preferredProfile = null) {
-  if (preferredProfile) {
-    return createProfileSession(preferredProfile)
+export async function customerSignup(payload) {
+  const res = await fetch('/api/auth/signup', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      email: payload.email.trim(),
+      password: payload.password,
+      city: payload.city || DEFAULT_PROFILE.city,
+      diet: payload.diet || DEFAULT_PROFILE.diet,
+      allergens: Array.isArray(payload.allergens) ? payload.allergens : [],
+      budget: Math.max(100, Number(payload.budget) || DEFAULT_PROFILE.budget),
+      address: payload.address || `Central ${payload.city || DEFAULT_PROFILE.city}`,
+    }),
+  })
+  if (!res.ok) {
+    const body = await res.json().catch(() => null)
+    throw parseErrorPayload(body, res.status)
   }
-  if (sessionCache?.token) {
-    return sessionCache
+  const data = await res.json()
+  const user = { ...data.user, role: data.user?.role || 'customer', isGuest: false }
+  const session = {
+    token: data.token,
+    profile: profileFromUser(user),
+    user,
+    authMode: 'customer',
   }
-  if (!bootstrapPromise) {
-    bootstrapPromise = createProfileSession(DEFAULT_PROFILE).finally(() => {
-      bootstrapPromise = null
-    })
-  }
-  return bootstrapPromise
+  saveStoredSession(session)
+  return session
 }
 
-async function apiFetch(path, options = {}, { retryAuth = true } = {}) {
-  const session = await ensureSession()
+export async function customerLogin(email, password) {
+  const res = await fetch('/api/auth/customer/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: email.trim(), password }),
+  })
+  if (!res.ok) {
+    const body = await res.json().catch(() => null)
+    throw parseErrorPayload(body, res.status)
+  }
+  const data = await res.json()
+  const user = { ...data.user, role: 'customer', isGuest: false }
+  const session = {
+    token: data.token,
+    profile: profileFromUser(user),
+    user,
+    authMode: 'customer',
+  }
+  saveStoredSession(session)
+  return session
+}
+
+export async function adminLogin(email, password) {
+  const res = await fetch('/api/auth/admin/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: email.trim(), password }),
+  })
+  if (!res.ok) {
+    const body = await res.json().catch(() => null)
+    throw parseErrorPayload(body, res.status)
+  }
+  const data = await res.json()
+  const user = { ...data.user, role: 'admin', isGuest: false }
+  const session = {
+    token: data.token,
+    profile: profileFromUser(user),
+    user,
+    authMode: 'admin',
+  }
+  saveStoredSession(session)
+  return session
+}
+
+export async function logoutSession() {
+  const token = getStoredToken()
+  if (token) {
+    await fetch('/api/auth/logout', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+    }).catch(() => null)
+  }
+  clearStoredSession()
+}
+
+export async function updateCustomerProfile(profile) {
+  const updated = await apiFetch('/api/profile', {
+    method: 'PATCH',
+    body: JSON.stringify({
+      city: profile.city,
+      diet: profile.diet,
+      allergens: profile.allergens,
+      budget: Math.max(100, Number(profile.budget) || DEFAULT_PROFILE.budget),
+      address: profile.address,
+    }),
+  })
+  if (sessionCache) {
+    const nextSession = {
+      ...sessionCache,
+      profile: profileFromUser(updated, sessionCache.profile),
+      user: { ...sessionCache.user, ...updated, isGuest: sessionCache.authMode === 'guest' },
+    }
+    saveStoredSession(nextSession)
+    return nextSession
+  }
+  return updated
+}
+
+export async function getCurrentUser() {
+  const data = await apiFetch('/api/auth/me', {}, { notifyOn401: false })
+  if (sessionCache) {
+    const isGuest = !data.email
+    const nextSession = {
+      ...sessionCache,
+      profile: profileFromUser(data, sessionCache.profile),
+      user: { ...data, isGuest },
+      authMode: data.role === 'admin' ? 'admin' : isGuest ? 'guest' : 'customer',
+    }
+    saveStoredSession(nextSession)
+    return nextSession
+  }
+  return { user: data, profile: profileFromUser(data) }
+}
+
+async function apiFetch(path, options = {}, { notifyOn401 = true } = {}) {
+  const token = getStoredToken()
+  if (!token) {
+    throw new ApiError('Please sign in to continue.', { status: 401, code: 'UNAUTHENTICATED' })
+  }
+
   const headers = {
     Accept: 'application/json',
     ...(options.body ? { 'Content-Type': 'application/json' } : {}),
     ...(options.headers || {}),
-    Authorization: `Bearer ${session.token}`,
+    Authorization: `Bearer ${token}`,
   }
 
   const res = await fetch(path, {
@@ -127,20 +288,13 @@ async function apiFetch(path, options = {}, { retryAuth = true } = {}) {
     headers,
   })
 
-  if (res.status === 401 && retryAuth) {
-    const refreshed = await createProfileSession(session.profile || DEFAULT_PROFILE)
-    const retryRes = await fetch(path, {
-      ...options,
-      headers: {
-        ...headers,
-        Authorization: `Bearer ${refreshed.token}`,
-      },
-    })
-    if (!retryRes.ok) {
-      const errBody = await retryRes.json().catch(() => null)
-      throw parseErrorPayload(errBody, retryRes.status)
+  if (res.status === 401) {
+    if (notifyOn401) {
+      clearStoredSession()
+      authExpiredHandler?.()
     }
-    return retryRes.json()
+    const errBody = await res.json().catch(() => null)
+    throw parseErrorPayload(errBody, 401)
   }
 
   if (!res.ok) {
@@ -241,29 +395,60 @@ export async function cancelOrder(orderId) {
   })
 }
 
+// --- Admin API Endpoints (role='admin' enforced server-side & in Postgres) ---
+export async function getAdminOverview() {
+  return apiFetch('/api/admin/overview')
+}
+
+export async function getAdminOrders(limit = 50) {
+  return apiFetch(`/api/admin/orders?limit=${encodeURIComponent(limit)}`)
+}
+
+export async function getAdminAuditLogs(limit = 100) {
+  return apiFetch(`/api/admin/audit-logs?limit=${encodeURIComponent(limit)}`)
+}
+
+export async function getAdminRestaurants({ q = '', city = '', limit = 120 } = {}) {
+  const qs = new URLSearchParams()
+  if (q && q.trim()) qs.set('q', q.trim())
+  if (city && city.trim()) qs.set('city', city.trim())
+  qs.set('limit', String(limit))
+  return apiFetch(`/api/admin/restaurants?${qs.toString()}`)
+}
+
+export async function setAdminRestaurantOpen(restaurantId, isOpen) {
+  return apiFetch(`/api/admin/restaurants/${encodeURIComponent(restaurantId)}`, {
+    method: 'PATCH',
+    body: JSON.stringify({ is_open: Boolean(isOpen) }),
+  })
+}
+
 /**
  * Consume an authenticated Server-Sent Events stream using fetch() + ReadableStream
  * (EventSource cannot send Authorization: Bearer headers).
  */
 export async function consumeSSEStream(url, { method = 'GET', body = null, signal, onEvent }) {
-  let session = await ensureSession()
+  const token = getStoredToken()
+  if (!token) {
+    throw new ApiError('Please sign in to continue.', { status: 401, code: 'UNAUTHENTICATED' })
+  }
 
-  const doFetch = (token) =>
-    fetch(url, {
-      method,
-      headers: {
-        Accept: 'text/event-stream',
-        ...(body ? { 'Content-Type': 'application/json' } : {}),
-        Authorization: `Bearer ${token}`,
-      },
-      ...(body ? { body: JSON.stringify(body) } : {}),
-      signal,
-    })
+  const res = await fetch(url, {
+    method,
+    headers: {
+      Accept: 'text/event-stream',
+      ...(body ? { 'Content-Type': 'application/json' } : {}),
+      Authorization: `Bearer ${token}`,
+    },
+    ...(body ? { body: JSON.stringify(body) } : {}),
+    signal,
+  })
 
-  let res = await doFetch(session.token)
   if (res.status === 401) {
-    session = await createProfileSession(session.profile || DEFAULT_PROFILE)
-    res = await doFetch(session.token)
+    clearStoredSession()
+    authExpiredHandler?.()
+    const errBody = await res.json().catch(() => null)
+    throw parseErrorPayload(errBody, 401)
   }
 
   if (!res.ok) {

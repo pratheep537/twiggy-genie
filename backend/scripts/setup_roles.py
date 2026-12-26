@@ -51,7 +51,13 @@ async def main() -> None:
                 ),
                 auth_resolve_token(TEXT),
                 auth_lookup_login(TEXT),
-                auth_issue_token(UUID, TEXT, TIMESTAMPTZ)
+                auth_issue_token(UUID, TEXT, TIMESTAMPTZ),
+                auth_revoke_token(TEXT),
+                admin_overview(UUID),
+                admin_list_orders(UUID, INT),
+                admin_list_audit_logs(UUID, INT),
+                admin_list_restaurants(UUID, TEXT, TEXT, INT),
+                admin_set_restaurant_open(UUID, TEXT, BOOLEAN)
                 TO twiggy_app;
             """
         )

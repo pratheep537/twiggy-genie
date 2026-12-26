@@ -2,16 +2,18 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Annotated, Any
 
 import asyncpg
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, Header, HTTPException, status
 from pydantic import BaseModel, Field, field_validator
 
 from app.auth import (
     CurrentUser,
     create_user_with_token,
+    extract_bearer_token,
     login_with_password,
+    revoke_bearer_token,
     update_user_profile,
 )
 from app.guardrails import normalize_allergens, normalize_city, normalize_diet
@@ -123,6 +125,7 @@ async def signup(body: SignupRequest) -> dict[str, Any]:
         "user": {
             "user_id": str(user_id),
             "email": body.email.strip().lower(),
+            "role": "customer",
             "address": body.address or f"Central {body.city}",
             "city": body.city,
             "diet": body.diet,
@@ -134,14 +137,57 @@ async def signup(body: SignupRequest) -> dict[str, Any]:
 
 @router.post("/auth/login")
 async def login(body: LoginRequest) -> dict[str, Any]:
-    user_id, raw_token = await login_with_password(body.email, body.password)
-    return {"token": raw_token, "user_id": str(user_id)}
+    user_id, raw_token, user = await login_with_password(body.email, body.password)
+    return {"token": raw_token, "user_id": str(user_id), "user": user}
+
+
+@router.post("/auth/customer/login")
+async def customer_login(body: LoginRequest) -> dict[str, Any]:
+    user_id, raw_token, user = await login_with_password(
+        body.email, body.password, expected_role="customer"
+    )
+    return {"token": raw_token, "user_id": str(user_id), "user": user}
+
+
+@router.post("/auth/admin/login")
+async def admin_login(body: LoginRequest) -> dict[str, Any]:
+    user_id, raw_token, user = await login_with_password(
+        body.email, body.password, expected_role="admin"
+    )
+    return {"token": raw_token, "user_id": str(user_id), "user": user}
+
+
+@router.post("/auth/logout")
+async def logout(
+    _user: CurrentUser,
+    authorization: Annotated[str | None, Header()] = None,
+) -> dict[str, str]:
+    token = extract_bearer_token(authorization)
+    if token:
+        await revoke_bearer_token(token)
+    return {"status": "logged_out"}
+
+
+@router.get("/auth/me")
+async def get_me(user: CurrentUser) -> dict[str, Any]:
+    return {
+        "user_id": str(user.user_id),
+        "email": user.email,
+        "role": user.role,
+        "address": user.address,
+        "city": user.city,
+        "diet": user.diet,
+        "allergens": list(user.allergens),
+        "budget": user.budget_rupees,
+    }
 
 
 @router.get("/profile")
 async def get_profile(user: CurrentUser) -> dict[str, Any]:
     return {
         "user_id": str(user.user_id),
+        "email": user.email,
+        "role": user.role,
         "address": user.address,
         "city": user.city,
         "diet": user.diet,

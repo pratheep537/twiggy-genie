@@ -34,6 +34,8 @@ class AuthContext:
     allergens: tuple[str, ...]
     budget_rupees: int
     address: str
+    role: str = "customer"
+    email: str | None = None
 
 
 # Strict per-request context isolation for MCP tools under concurrent requests
@@ -120,7 +122,12 @@ async def create_user_with_token(
     return user_id, raw_token
 
 
-async def login_with_password(email: str, password: str) -> tuple[UUID, str]:
+async def login_with_password(
+    email: str,
+    password: str,
+    *,
+    expected_role: str | None = None,
+) -> tuple[UUID, str, dict[str, Any]]:
     pool = get_pool()
     async with pool.acquire() as conn:
         row = await conn.fetchrow("SELECT * FROM auth_lookup_login($1)", email.strip().lower())
@@ -134,6 +141,13 @@ async def login_with_password(email: str, password: str) -> tuple[UUID, str]:
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Invalid email or password",
             )
+        actual_role = str(row["role"] or "customer")
+        if expected_role is not None and actual_role != expected_role:
+            portal = "Admin Portal" if actual_role == "admin" else "Customer Login"
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"This account belongs to the {portal}. Please sign in there.",
+            )
         raw_token, token_digest = generate_token()
         expires_at = datetime.now(UTC) + timedelta(days=TOKEN_TTL_DAYS)
         await conn.execute(
@@ -142,7 +156,26 @@ async def login_with_password(email: str, password: str) -> tuple[UUID, str]:
             token_digest,
             expires_at,
         )
-    return row["user_id"], raw_token
+    user_payload = {
+        "user_id": str(row["user_id"]),
+        "email": row["email"],
+        "role": actual_role,
+        "address": row["address"] or "",
+        "city": row["city"],
+        "diet": row["diet"],
+        "allergens": list(row["allergens"] or ()),
+        "budget": int(row["budget_rupees"]),
+    }
+    return row["user_id"], raw_token, user_payload
+
+
+async def revoke_bearer_token(raw_token: str) -> None:
+    if not raw_token or not raw_token.strip():
+        return
+    token_digest = hash_token(raw_token.strip())
+    pool = get_pool()
+    async with pool.acquire() as conn:
+        await conn.execute("SELECT auth_revoke_token($1)", token_digest)
 
 
 async def resolve_bearer_token(raw_token: str) -> AuthContext | None:
@@ -163,6 +196,8 @@ async def resolve_bearer_token(raw_token: str) -> AuthContext | None:
         allergens=tuple(row["allergens"] or ()),
         budget_rupees=int(row["budget_rupees"]),
         address=row["address"] or "",
+        role=str(row["role"] or "customer"),
+        email=row["email"],
     )
 
 
@@ -194,6 +229,18 @@ async def get_current_user(
 
 
 CurrentUser = Annotated[AuthContext, Depends(get_current_user)]
+
+
+async def require_admin(user: CurrentUser) -> AuthContext:
+    if user.role != "admin":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Admin privileges required.",
+        )
+    return user
+
+
+AdminUser = Annotated[AuthContext, Depends(require_admin)]
 
 
 async def get_masked_agent_profile(user_id: UUID) -> dict[str, Any]:
@@ -269,7 +316,7 @@ async def update_user_profile(
                 allergens = $7,
                 budget_rupees = $8
             WHERE id = $1
-            RETURNING id, email, address, city, lat, lng, diet, allergens, budget_rupees
+            RETURNING id, email, role, address, city, lat, lng, diet, allergens, budget_rupees
             """,
             user_id,
             new_address,
@@ -283,6 +330,7 @@ async def update_user_profile(
     return {
         "user_id": str(row["id"]),
         "email": row["email"],
+        "role": str(row["role"] or "customer"),
         "address": row["address"],
         "city": row["city"],
         "diet": row["diet"],

@@ -4,18 +4,24 @@ import {
   Bike,
   CheckCircle2,
   ChevronRight,
+  Loader2,
   ShieldCheck,
   Sparkles,
 } from 'lucide-react'
 import {
   createProfileSession,
-  ensureSession,
   getCart,
+  getCurrentUser,
   getHealth,
-  getStoredProfile,
+  getStoredSession,
   listOrders,
+  logoutSession,
   searchRestaurants,
+  setAuthExpiredHandler,
+  updateCustomerProfile,
 } from './api/client'
+import AdminDashboard from './components/AdminDashboard'
+import AuthScreen from './components/AuthScreen'
 import CartDrawer from './components/CartDrawer'
 import GenieDrawer from './components/GenieDrawer'
 import MenuModal from './components/MenuModal'
@@ -23,7 +29,7 @@ import Navbar from './components/Navbar'
 import OrderTracker from './components/OrderTracker'
 import ProfileModal from './components/ProfileModal'
 import RestaurantGrid from './components/RestaurantGrid'
-import { formatRupees } from './constants'
+import { DEFAULT_PROFILE, formatRupees } from './constants'
 
 const EMPTY_FILTERS = {
   cuisine: '',
@@ -34,8 +40,12 @@ const EMPTY_FILTERS = {
 }
 
 export default function App() {
-  const [profile, setProfile] = useState(() => getStoredProfile())
-  const [bootstrapped, setBootstrapped] = useState(false)
+  const [authState, setAuthState] = useState(() =>
+    getStoredSession()?.token ? 'checking' : 'unauthenticated'
+  ) // checking | unauthenticated | customer | admin
+  const [sessionUser, setSessionUser] = useState(() => getStoredSession()?.user || null)
+  const [authMode, setAuthMode] = useState(() => getStoredSession()?.authMode || 'guest')
+  const [profile, setProfile] = useState(() => getStoredSession()?.profile || DEFAULT_PROFILE)
   const [health, setHealth] = useState(null)
 
   const [searchQuery, setSearchQuery] = useState('')
@@ -45,6 +55,7 @@ export default function App() {
   const [restaurants, setRestaurants] = useState([])
   const [loadingRestaurants, setLoadingRestaurants] = useState(true)
   const [restaurantsError, setRestaurantsError] = useState('')
+  const [discoveryVersion, setDiscoveryVersion] = useState(0)
 
   const [selectedRestaurant, setSelectedRestaurant] = useState(null)
   const [cart, setCart] = useState({ empty: true, items: [], item_count: 0, total_rupees: 0 })
@@ -70,28 +81,66 @@ export default function App() {
     toastTimerRef.current = setTimeout(() => setToast(null), 3400)
   }, [])
 
+  const resetCustomerWorkspace = useCallback(() => {
+    setSelectedRestaurant(null)
+    setOrderPreview(null)
+    setGenieSessionId(null)
+    setGenieMessages([])
+    setActiveOrder(null)
+    setCart({ empty: true, items: [], item_count: 0, total_rupees: 0 })
+    setCartOpen(false)
+    setOrdersOpen(false)
+    setProfileOpen(false)
+    setSearchQuery('')
+    setDebouncedQuery('')
+    setFilters(EMPTY_FILTERS)
+  }, [])
+
+  const handleAuthExpired = useCallback(() => {
+    resetCustomerWorkspace()
+    setSessionUser(null)
+    setAuthState('unauthenticated')
+  }, [resetCustomerWorkspace])
+
+  useEffect(() => {
+    setAuthExpiredHandler(handleAuthExpired)
+    return () => setAuthExpiredHandler(null)
+  }, [handleAuthExpired])
+
   // Debounce global search
   useEffect(() => {
     const timer = setTimeout(() => setDebouncedQuery(searchQuery), 260)
     return () => clearTimeout(timer)
   }, [searchQuery])
 
-  // Bootstrap session + /health + initial cart & latest order
+  // Verify existing stored token once on load
   useEffect(() => {
+    if (authState !== 'checking') return undefined
     let active = true
-    async function init() {
-      try {
-        const session = await ensureSession()
+    getCurrentUser()
+      .then((session) => {
         if (!active) return
+        setSessionUser(session.user)
         setProfile(session.profile)
-
-        const [healthRes, cartRes, ordersRes] = await Promise.allSettled([
-          getHealth(),
-          getCart(),
-          listOrders(5),
-        ])
+        setAuthMode(session.authMode)
+        setAuthState(session.user?.role === 'admin' ? 'admin' : 'customer')
+      })
+      .catch(() => {
         if (!active) return
+        setAuthState('unauthenticated')
+      })
+    return () => {
+      active = false
+    }
+  }, [authState])
 
+  // Load initial health, cart, and latest order when entering customer storefront
+  useEffect(() => {
+    if (authState !== 'customer') return undefined
+    let active = true
+    Promise.allSettled([getHealth(), getCart(), listOrders(5)]).then(
+      ([healthRes, cartRes, ordersRes]) => {
+        if (!active) return
         if (healthRes.status === 'fulfilled') setHealth(healthRes.value)
         if (cartRes.status === 'fulfilled') setCart(cartRes.value)
         if (ordersRes.status === 'fulfilled') {
@@ -102,30 +151,19 @@ export default function App() {
           if (live) setActiveOrder(live)
           else if (orders[0]) setActiveOrder(orders[0])
         }
-      } catch (err) {
-        if (active) {
-          setRestaurantsError(
-            err.message || 'Unable to connect to Twiggy Genie backend. Is it running on port 8000?'
-          )
-        }
-      } finally {
-        if (active) setBootstrapped(true)
       }
-    }
-    init()
+    )
     return () => {
       active = false
     }
-  }, [])
-
-  const [discoveryVersion, setDiscoveryVersion] = useState(0)
+  }, [authState, sessionUser?.user_id])
 
   const triggerDiscoveryReload = useCallback(() => {
     setDiscoveryVersion((v) => v + 1)
   }, [])
 
   useEffect(() => {
-    if (!bootstrapped) return
+    if (authState !== 'customer') return undefined
     let active = true
     searchRestaurants({
       q: debouncedQuery,
@@ -151,7 +189,37 @@ export default function App() {
     return () => {
       active = false
     }
-  }, [bootstrapped, debouncedQuery, filters, discoveryVersion])
+  }, [authState, debouncedQuery, filters, discoveryVersion])
+
+  const handleAuthenticated = (session) => {
+    resetCustomerWorkspace()
+    setSessionUser(session.user)
+    setProfile(session.profile)
+    setAuthMode(session.authMode)
+    setLoadingRestaurants(true)
+    if (session.user?.role === 'admin') {
+      setAuthState('admin')
+      showToast('Signed in to Admin Console', 'success')
+    } else {
+      setAuthState('customer')
+      triggerDiscoveryReload()
+      showToast(
+        session.authMode === 'guest'
+          ? `Guest demo active (${session.profile.city} • ${session.profile.diet})`
+          : `Welcome, ${session.user.email}`,
+        'success'
+      )
+    }
+  }
+
+  const handleLogout = async () => {
+    await logoutSession()
+    resetCustomerWorkspace()
+    setSessionUser(null)
+    setAuthMode('guest')
+    setAuthState('unauthenticated')
+    showToast('Signed out successfully', 'success')
+  }
 
   const handleToggleCuisine = (cuisineName) => {
     setFilters((prev) => ({
@@ -178,8 +246,26 @@ export default function App() {
   }
 
   const handleSaveProfile = async (nextProfile) => {
+    if (authMode === 'customer') {
+      const updatedSession = await updateCustomerProfile(nextProfile)
+      setProfile(updatedSession.profile)
+      setSessionUser(updatedSession.user)
+      setLoadingRestaurants(true)
+      setOrderPreview(null)
+      setGenieSessionId(null)
+      setGenieMessages([])
+      showToast(
+        `Saved profile: ${updatedSession.profile.city} (${updatedSession.profile.diet})`,
+        'success'
+      )
+      triggerDiscoveryReload()
+      return
+    }
+
+    // Guest demo mode issues a fresh isolated profile token
     const session = await createProfileSession(nextProfile)
     setProfile(session.profile)
+    setSessionUser(session.user)
     setSelectedRestaurant(null)
     setOrderPreview(null)
     setGenieSessionId(null)
@@ -187,14 +273,7 @@ export default function App() {
     setActiveOrder(null)
     setCart({ empty: true, items: [], item_count: 0, total_rupees: 0 })
     setLoadingRestaurants(true)
-    showToast(`Switched profile to ${session.profile.city} (${session.profile.diet})`, 'success')
-
-    try {
-      const cartData = await getCart()
-      setCart(cartData)
-    } catch {
-      // Fresh profile cart is empty
-    }
+    showToast(`Switched demo profile to ${session.profile.city} (${session.profile.diet})`, 'success')
     triggerDiscoveryReload()
   }
 
@@ -205,10 +284,21 @@ export default function App() {
     setOrdersOpen(true)
   }
 
-  const handleCartSyncFromGenie = (nextCart) => {
-    if (nextCart) {
-      setCart(nextCart)
-    }
+  if (authState === 'checking') {
+    return (
+      <div className="min-h-dvh flex flex-col items-center justify-center bg-[#F5F6F8] gap-3">
+        <Loader2 className="w-8 h-8 animate-spin text-[#FC8019]" />
+        <p className="text-sm font-semibold text-slate-600">Verifying session...</p>
+      </div>
+    )
+  }
+
+  if (authState === 'unauthenticated') {
+    return <AuthScreen onAuthenticated={handleAuthenticated} />
+  }
+
+  if (authState === 'admin') {
+    return <AdminDashboard user={sessionUser} onLogout={handleLogout} />
   }
 
   const hasActiveLiveOrder = Boolean(
@@ -219,6 +309,7 @@ export default function App() {
     <div className="min-h-dvh flex flex-col bg-[#F5F6F8] text-[#1F242D]">
       <Navbar
         profile={profile}
+        user={sessionUser}
         searchQuery={searchQuery}
         onSearchChange={setSearchQuery}
         cartItemCount={Number(cart?.item_count || 0)}
@@ -232,6 +323,7 @@ export default function App() {
           handleClearFilters()
           window.scrollTo({ top: 0, behavior: 'smooth' })
         }}
+        onLogout={handleLogout}
       />
 
       <div className="flex-1 flex w-full max-w-[1440px] mx-auto">
@@ -240,7 +332,7 @@ export default function App() {
             profile={profile}
             health={health}
             restaurants={restaurants}
-            loading={!bootstrapped || loadingRestaurants}
+            loading={loadingRestaurants}
             error={restaurantsError}
             searchQuery={searchQuery}
             filters={filters}
@@ -264,12 +356,11 @@ export default function App() {
               </span>
             </div>
             <div className="text-[11px] text-slate-400">
-              MCP Streamable HTTP • Live SSE Streaming
+              {sessionUser?.email ? `Customer: ${sessionUser.email}` : 'Guest Demo Mode'} • Live SSE Streaming
             </div>
           </footer>
         </main>
 
-        {/* Desktop Split Panel / Mobile Drawer for Genie */}
         <GenieDrawer
           open={genieOpen}
           profile={profile}
@@ -282,7 +373,7 @@ export default function App() {
             setGenieSessionId(null)
             setGenieMessages([])
           }}
-          onCartSync={handleCartSyncFromGenie}
+          onCartSync={(nextCart) => nextCart && setCart(nextCart)}
           onPreviewSync={(p) => setOrderPreview(p)}
           onOrderPlaced={handleOrderPlaced}
           onOpenCart={() => setCartOpen(true)}
@@ -321,7 +412,6 @@ export default function App() {
         </div>
       )}
 
-      {/* Floating Ask Genie pill when closed */}
       {!genieOpen && (
         <button
           type="button"
@@ -333,7 +423,6 @@ export default function App() {
         </button>
       )}
 
-      {/* Toast Notification */}
       {toast && (
         <div
           role="status"
@@ -353,7 +442,6 @@ export default function App() {
         </div>
       )}
 
-      {/* Modals & Drawers */}
       <MenuModal
         key={selectedRestaurant?.restaurant_id || 'menu-closed'}
         restaurant={selectedRestaurant}
