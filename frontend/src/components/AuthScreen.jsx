@@ -21,7 +21,7 @@ import {
   allergenLabel,
 } from '../constants'
 import { authClient, isNeonAuthConfigured } from '../lib/neonAuth'
-import NeonAuthPanel from './NeonAuthPanel'
+import TwiggyLogo from './TwiggyLogo'
 
 function GoogleIcon({ className = 'w-4 h-4' }) {
   return (
@@ -62,11 +62,9 @@ export default function AuthScreen({ onAuthenticated }) {
   const [city, setCity] = useState('Bengaluru')
   const [diet, setDiet] = useState('veg')
   const [allergens, setAllergens] = useState(['peanut'])
-  const [budget, setBudget] = useState(500)
   const [address, setAddress] = useState('Indiranagar 100ft Rd, Bengaluru')
 
   const [selectedPreset, setSelectedPreset] = useState(PROFILE_PRESETS[0].id)
-  const [showNeonAuth, setShowNeonAuth] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
 
@@ -102,7 +100,7 @@ export default function AuthScreen({ onAuthenticated }) {
           city,
           diet,
           allergens,
-          budget: Number(budget) || 500,
+          budget: 500,
           address: address.trim() || `Central ${city}`,
         })
       } else {
@@ -181,17 +179,7 @@ export default function AuthScreen({ onAuthenticated }) {
         />
 
         <div className="relative flex items-center gap-3">
-          <span
-            className={`w-11 h-11 rounded-2xl flex items-center justify-center shadow-lg ${
-              isAdmin
-                ? 'bg-[#FC8019] text-white'
-                : 'bg-white text-[#FC8019]'
-            }`}
-          >
-            <svg viewBox="0 0 24 24" className="w-6 h-6" fill="currentColor" aria-hidden="true">
-              <path d="M12 2.2c-4.3 0-7.8 3.3-7.8 7.5 0 4.5 5.2 9.6 7.1 11.4a1 1 0 0 0 1.4 0c1.9-1.8 7.1-6.9 7.1-11.4 0-4.2-3.5-7.5-7.8-7.5Zm0 10.6a3.1 3.1 0 1 1 0-6.2 3.1 3.1 0 0 1 0 6.2Z" />
-            </svg>
-          </span>
+          <TwiggyLogo className="w-11 h-11 rounded-2xl shadow-lg" />
           <div className="leading-none">
             <div className="font-display text-2xl font-extrabold tracking-tight">twiggy</div>
             <div
@@ -261,10 +249,7 @@ export default function AuthScreen({ onAuthenticated }) {
           </div>
         </div>
 
-        <p className={`relative text-xs ${isAdmin ? 'text-slate-500' : 'text-orange-100/80'}`}>
-          Separate portals strictly enforce <code className="font-mono">customer</code> vs{' '}
-          <code className="font-mono">admin</code> access tokens.
-        </p>
+        <div className="relative h-2" aria-hidden="true" />
       </div>
 
       {/* Right Portal Card */}
@@ -412,35 +397,20 @@ export default function AuthScreen({ onAuthenticated }) {
             {/* Extra Safety Profile Fields on Customer Signup */}
             {!isAdmin && customerMode === 'signup' && (
               <div className="space-y-3 pt-1">
-                <div className="grid grid-cols-2 gap-3">
-                  <label className="block space-y-1">
-                    <span className="text-xs font-bold text-slate-700">City</span>
-                    <select
-                      value={city}
-                      onChange={(e) => setCity(e.target.value)}
-                      className="w-full h-10 rounded-xl border border-slate-200 bg-[#F5F6F8] px-3 text-xs font-semibold text-slate-900 focus:bg-white focus:border-[#FC8019] focus:outline-none"
-                    >
-                      {CITIES.map((c) => (
-                        <option key={c} value={c}>
-                          {c}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-
-                  <label className="block space-y-1">
-                    <span className="text-xs font-bold text-slate-700">Budget (₹)</span>
-                    <input
-                      type="number"
-                      min={100}
-                      max={50000}
-                      step={50}
-                      value={budget}
-                      onChange={(e) => setBudget(e.target.value)}
-                      className="w-full h-10 rounded-xl border border-slate-200 bg-[#F5F6F8] px-3 text-xs font-semibold text-slate-900 focus:bg-white focus:border-[#FC8019] focus:outline-none"
-                    />
-                  </label>
-                </div>
+                <label className="block space-y-1">
+                  <span className="text-xs font-bold text-slate-700">City</span>
+                  <select
+                    value={city}
+                    onChange={(e) => setCity(e.target.value)}
+                    className="w-full h-10 rounded-xl border border-slate-200 bg-[#F5F6F8] px-3 text-xs font-semibold text-slate-900 focus:bg-white focus:border-[#FC8019] focus:outline-none"
+                  >
+                    {CITIES.map((c) => (
+                      <option key={c} value={c}>
+                        {c}
+                      </option>
+                    ))}
+                  </select>
+                </label>
 
                 <div className="space-y-1">
                   <span className="text-xs font-bold text-slate-700">Diet Rule</span>
@@ -582,17 +552,6 @@ export default function AuthScreen({ onAuthenticated }) {
                   <Sparkles className="w-4 h-4" />
                   Try Guest Demo (No Signup)
                 </button>
-              </div>
-
-              <div className="pt-2 border-t border-slate-100 space-y-2.5">
-                <button
-                  type="button"
-                  onClick={() => setShowNeonAuth((v) => !v)}
-                  className="w-full text-center text-[11px] font-bold text-slate-600 hover:text-[#0F8A65] cursor-pointer"
-                >
-                  {showNeonAuth ? 'Hide' : 'Or test'} Neon Managed Better Auth (Email Sign-Up)
-                </button>
-                {showNeonAuth && <NeonAuthPanel />}
               </div>
             </>
           )}
