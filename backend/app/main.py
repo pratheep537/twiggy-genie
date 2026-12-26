@@ -26,6 +26,7 @@ from app.routes.chat import router as chat_router
 from app.routes.commerce import router as commerce_router
 
 FRONTEND_DIR = Path(__file__).resolve().parents[2] / "frontend"
+FRONTEND_DIST_DIR = FRONTEND_DIR / "dist"
 
 # IMPORTANT (MCP SDK v2): build streamable_http_app BEFORE lifespan calls mcp.session_manager.run()
 mcp_http_app = create_mcp_http_app()
@@ -83,6 +84,9 @@ def create_app() -> FastAPI:
 
     @app.get("/", include_in_schema=False)
     async def serve_ui() -> FileResponse:
+        dist_index = FRONTEND_DIST_DIR / "index.html"
+        if dist_index.exists():
+            return FileResponse(dist_index)
         return FileResponse(FRONTEND_DIR / "index.html")
 
     @app.get("/health", tags=["system"])
@@ -100,6 +104,10 @@ def create_app() -> FastAPI:
     app.include_router(auth_router)
     app.include_router(commerce_router)
     app.include_router(chat_router)
+
+    dist_assets_dir = FRONTEND_DIST_DIR / "assets"
+    if dist_assets_dir.exists():
+        app.mount("/assets", StaticFiles(directory=str(dist_assets_dir)), name="assets")
 
     if FRONTEND_DIR.exists():
         app.mount("/static", StaticFiles(directory=str(FRONTEND_DIR)), name="static")
