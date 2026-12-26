@@ -1,14 +1,16 @@
-"""Twiggy Genie FastAPI entrypoint with mounted stateless Streamable HTTP MCP server."""
+"""Twiggy Genie FastAPI entrypoint with mounted stateless Streamable HTTP MCP server & Web UI."""
 
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 
 from app.auth import (
     extract_bearer_token,
@@ -22,6 +24,8 @@ from app.mcp_server import create_mcp_http_app, mcp
 from app.routes.auth import router as auth_router
 from app.routes.chat import router as chat_router
 from app.routes.commerce import router as commerce_router
+
+FRONTEND_DIR = Path(__file__).resolve().parents[2] / "frontend"
 
 # IMPORTANT (MCP SDK v2): build streamable_http_app BEFORE lifespan calls mcp.session_manager.run()
 mcp_http_app = create_mcp_http_app()
@@ -41,7 +45,7 @@ def create_app() -> FastAPI:
     settings = get_settings()
     app = FastAPI(
         title="Twiggy Genie API & MCP Server",
-        version="0.3.0",
+        version="0.4.0",
         lifespan=lifespan,
     )
 
@@ -77,6 +81,10 @@ def create_app() -> FastAPI:
                 reset_current_auth(cv_token)
         return await call_next(request)
 
+    @app.get("/", include_in_schema=False)
+    async def serve_ui() -> FileResponse:
+        return FileResponse(FRONTEND_DIR / "index.html")
+
     @app.get("/health", tags=["system"])
     async def health() -> dict[str, Any]:
         pool = get_pool()
@@ -92,6 +100,9 @@ def create_app() -> FastAPI:
     app.include_router(auth_router)
     app.include_router(commerce_router)
     app.include_router(chat_router)
+
+    if FRONTEND_DIR.exists():
+        app.mount("/static", StaticFiles(directory=str(FRONTEND_DIR)), name="static")
 
     # Mount at "/" LAST so MCP's internal "/mcp" route serves at exactly "/mcp" (not "/mcp/mcp")
     app.mount("/", mcp_http_app)

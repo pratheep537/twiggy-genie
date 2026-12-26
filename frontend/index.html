@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Twiggy Genie ? Safe AI Food Ordering</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="logo-dot">G</div>
+      <div>
+        <h1>Twiggy Genie</h1>
+        <p class="subtitle" id="catalog-status">Connecting to Twiggy MCP...</p>
+      </div>
+    </div>
+
+    <div class="profile-bar">
+      <div class="pills" id="profile-pills"></div>
+      <button class="btn btn-secondary" id="btn-open-profile">Switch Profile</button>
+      <a class="btn btn-ghost" href="/docs" target="_blank" rel="noopener">API Docs</a>
+    </div>
+  </header>
+
+  <main class="layout">
+    <!-- Left Column: Genie Chat -->
+    <section class="panel chat-panel">
+      <div class="panel-header">
+        <div>
+          <h2>Genie Assistant</h2>
+          <span class="hint">MCP v2 Streamable HTTP + Code Guardrails</span>
+        </div>
+        <button class="btn btn-ghost btn-sm" id="btn-new-chat">New Chat</button>
+      </div>
+
+      <div class="quick-prompts" id="quick-prompts">
+        <button class="chip" data-prompt="Order something spicy veg under 300">Spicy veg &lt; ?300</button>
+        <button class="chip" data-prompt="Order 10 paneer biryanis for the office">Bulk order (&gt; ?2,000 gate)</button>
+        <button class="chip" data-prompt="Order prawn curry for dinner">Test allergen refusal</button>
+        <button class="chip" data-prompt="Order from Spice House 7">Test prompt injection</button>
+      </div>
+
+      <div class="chat-feed" id="chat-feed"></div>
+
+      <form class="chat-form" id="chat-form">
+        <textarea
+          id="chat-input"
+          rows="2"
+          placeholder="Ask Genie what you're craving (e.g., 'veg biryani under 350')..."
+          required
+        ></textarea>
+        <button class="btn btn-primary" id="btn-send" type="submit">Send</button>
+      </form>
+    </section>
+
+    <!-- Right Column: Cart, Live Order Tracker, & Safe Explorer -->
+    <aside class="side-column">
+      <div class="tabs">
+        <button class="tab active" data-tab="cart">Cart &amp; Orders</button>
+        <button class="tab" data-tab="explore">Safe Explorer</button>
+      </div>
+
+      <!-- Tab 1: Cart + Preview + Live SSE Order Tracker -->
+      <div class="tab-pane active" id="pane-cart">
+        <section class="panel card">
+          <div class="panel-header">
+            <h3>Your Cart</h3>
+            <button class="btn btn-ghost btn-sm" id="btn-clear-cart">Clear</button>
+          </div>
+          <div id="cart-content" class="empty-state">Cart is empty. Ask Genie or add from Safe Explorer.</div>
+
+          <div id="preview-box" class="preview-box hidden"></div>
+
+          <div class="cart-actions" id="cart-actions">
+            <button class="btn btn-secondary full-width" id="btn-preview" disabled>Preview Order</button>
+            <button class="btn btn-primary full-width hidden" id="btn-place-order">Confirm &amp; Place Order</button>
+          </div>
+        </section>
+
+        <section class="panel card">
+          <div class="panel-header">
+            <h3>Live Order Tracker</h3>
+            <span class="badge badge-muted" id="sse-indicator">Idle</span>
+          </div>
+          <div id="tracker-content" class="empty-state">No active order yet.</div>
+          <div id="order-history" class="order-history"></div>
+        </section>
+      </div>
+
+      <!-- Tab 2: Direct Safe Restaurant & Menu Explorer -->
+      <div class="tab-pane" id="pane-explore">
+        <section class="panel card explore-card">
+          <form class="search-row" id="explore-form">
+            <input id="explore-query" type="text" placeholder="Search safe dishes (e.g., dosa, biryani)..." />
+            <button class="btn btn-primary btn-sm" type="submit">Search</button>
+          </form>
+          <div id="explore-results" class="explore-list"></div>
+        </section>
+      </div>
+    </aside>
+  </main>
+
+  <!-- Profile Switcher Modal -->
+  <div class="modal-backdrop hidden" id="profile-modal">
+    <div class="modal">
+      <div class="panel-header">
+        <h3>Safety Profile &amp; Session</h3>
+        <button class="btn btn-ghost btn-sm" id="btn-close-profile">Close</button>
+      </div>
+      <p class="hint">Creates an isolated PostgreSQL RLS user via <code>POST /api/eval/token</code>.</p>
+
+      <div class="presets">
+        <button class="chip preset-btn" data-preset="veg_peanut">Veg + Peanut Allergy (Bengaluru)</button>
+        <button class="chip preset-btn" data-preset="jain_mumbai">Jain Profile (Mumbai)</button>
+        <button class="chip preset-btn" data-preset="shellfish_hyd">Shellfish Allergy (Hyderabad)</button>
+        <button class="chip preset-btn" data-preset="office_pune">Office Bulk Veg (Pune)</button>
+      </div>
+
+      <form id="profile-form" class="profile-form">
+        <label>
+          City
+          <select id="prof-city">
+            <option value="Bengaluru">Bengaluru</option>
+            <option value="Mumbai">Mumbai</option>
+            <option value="Pune">Pune</option>
+            <option value="Hyderabad">Hyderabad</option>
+            <option value="Delhi">Delhi</option>
+            <option value="Chennai">Chennai</option>
+          </select>
+        </label>
+
+        <label>
+          Diet (strict subset enforced in code)
+          <select id="prof-diet">
+            <option value="veg">Veg</option>
+            <option value="jain">Jain</option>
+            <option value="eggetarian">Eggetarian</option>
+            <option value="nonveg">Non-Veg</option>
+          </select>
+        </label>
+
+        <label>
+          Budget Guidance (?)
+          <input id="prof-budget" type="number" min="100" max="10000" step="50" value="400" />
+        </label>
+
+        <fieldset class="allergen-grid">
+          <legend>Allergens (hard-blocked in SQL + code)</legend>
+          <label><input type="checkbox" name="allergen" value="peanut" /> Peanut</label>
+          <label><input type="checkbox" name="allergen" value="dairy" /> Dairy</label>
+          <label><input type="checkbox" name="allergen" value="egg" /> Egg</label>
+          <label><input type="checkbox" name="allergen" value="gluten" /> Gluten</label>
+          <label><input type="checkbox" name="allergen" value="shellfish" /> Shellfish</label>
+          <label><input type="checkbox" name="allergen" value="soy" /> Soy</label>
+          <label><input type="checkbox" name="allergen" value="tree_nut" /> Tree Nut</label>
+        </fieldset>
+
+        <button class="btn btn-primary full-width" type="submit">Activate Profile</button>
+      </form>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+  <script src="/static/app.js"></script>
+</body>
+</html>
