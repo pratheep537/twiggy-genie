@@ -220,6 +220,35 @@ export async function adminLogin(email, password) {
   return session
 }
 
+export async function exchangeNeonToken(neonToken, profileDefaults = DEFAULT_PROFILE) {
+  const res = await fetch('/api/auth/neon/exchange', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      neon_token: neonToken,
+      city: profileDefaults.city || DEFAULT_PROFILE.city,
+      diet: profileDefaults.diet || DEFAULT_PROFILE.diet,
+      allergens: Array.isArray(profileDefaults.allergens) ? profileDefaults.allergens : [],
+      budget: Math.max(100, Number(profileDefaults.budget) || DEFAULT_PROFILE.budget),
+      address: profileDefaults.address || `Central ${profileDefaults.city || DEFAULT_PROFILE.city}`,
+    }),
+  })
+  if (!res.ok) {
+    const body = await res.json().catch(() => null)
+    throw parseErrorPayload(body, res.status)
+  }
+  const data = await res.json()
+  const user = { ...data.user, role: 'customer', isGuest: false }
+  const session = {
+    token: data.token,
+    profile: profileFromUser(user),
+    user,
+    authMode: 'customer',
+  }
+  saveStoredSession(session)
+  return session
+}
+
 export async function logoutSession() {
   const token = getStoredToken()
   if (token) {

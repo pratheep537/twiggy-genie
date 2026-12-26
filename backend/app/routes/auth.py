@@ -12,9 +12,11 @@ from app.auth import (
     CurrentUser,
     create_user_with_token,
     extract_bearer_token,
+    login_or_create_oauth_customer,
     login_with_password,
     revoke_bearer_token,
     update_user_profile,
+    verify_neon_auth_jwt,
 )
 from app.guardrails import normalize_allergens, normalize_city, normalize_diet
 
@@ -76,6 +78,30 @@ class SignupRequest(BaseModel):
 class LoginRequest(BaseModel):
     email: str
     password: str
+
+
+class NeonExchangeRequest(BaseModel):
+    neon_token: str = Field(min_length=10)
+    address: str = ""
+    city: str = "Bengaluru"
+    diet: str = "veg"
+    allergens: list[str] = Field(default_factory=list)
+    budget: int = Field(default=500, gt=0)
+
+    @field_validator("diet")
+    @classmethod
+    def _validate_diet(cls, v: str) -> str:
+        return normalize_diet(v)
+
+    @field_validator("allergens")
+    @classmethod
+    def _validate_allergens(cls, v: list[str]) -> list[str]:
+        return normalize_allergens(v)
+
+    @field_validator("city")
+    @classmethod
+    def _validate_city(cls, v: str) -> str:
+        return normalize_city(v)
 
 
 class ProfileUpdateRequest(BaseModel):
@@ -153,6 +179,21 @@ async def customer_login(body: LoginRequest) -> dict[str, Any]:
 async def admin_login(body: LoginRequest) -> dict[str, Any]:
     user_id, raw_token, user = await login_with_password(
         body.email, body.password, expected_role="admin"
+    )
+    return {"token": raw_token, "user_id": str(user_id), "user": user}
+
+
+@router.post("/auth/neon/exchange")
+async def neon_exchange(body: NeonExchangeRequest) -> dict[str, Any]:
+    """Verify a Neon Managed Better Auth EdDSA JWT and issue a customer Bearer token."""
+    claims = await verify_neon_auth_jwt(body.neon_token)
+    user_id, raw_token, user = await login_or_create_oauth_customer(
+        email=str(claims["email"]),
+        address=body.address,
+        city=body.city,
+        diet=body.diet,
+        allergens=body.allergens,
+        budget_rupees=body.budget,
     )
     return {"token": raw_token, "user_id": str(user_id), "user": user}
 

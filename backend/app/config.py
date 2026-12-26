@@ -28,6 +28,18 @@ class Settings(BaseSettings):
     allowed_hosts: str = ""
     cors_origins: str = "*"
 
+    neon_auth_base_url: str = ""
+    neon_auth_jwks_url: str = ""
+
+    @property
+    def neon_auth_issuer(self) -> str:
+        if not self.neon_auth_base_url:
+            return ""
+        parsed = urlparse(self.neon_auth_base_url)
+        if not parsed.scheme or not parsed.netloc:
+            return ""
+        return f"{parsed.scheme}://{parsed.netloc}"
+
     @property
     def admin_asyncpg_url(self) -> str:
         return normalize_asyncpg_dsn(self.database_admin_url)

@@ -20,6 +20,31 @@ import {
   PROFILE_PRESETS,
   allergenLabel,
 } from '../constants'
+import { authClient, isNeonAuthConfigured } from '../lib/neonAuth'
+import NeonAuthPanel from './NeonAuthPanel'
+
+function GoogleIcon({ className = 'w-4 h-4' }) {
+  return (
+    <svg className={className} viewBox="0 0 24 24" aria-hidden="true">
+      <path
+        fill="#4285F4"
+        d="M23.5 12.27c0-.85-.08-1.68-.22-2.48H12v4.69h6.46a5.52 5.52 0 0 1-2.4 3.62v3.01h3.88c2.27-2.09 3.56-5.17 3.56-8.84Z"
+      />
+      <path
+        fill="#34A853"
+        d="M12 24c3.24 0 5.95-1.07 7.94-2.9l-3.88-3.01c-1.07.72-2.44 1.15-4.06 1.15-3.12 0-5.77-2.11-6.71-4.95H1.28v3.1A12 12 0 0 0 12 24Z"
+      />
+      <path
+        fill="#FBBC05"
+        d="M5.29 14.29a7.17 7.17 0 0 1 0-4.58v-3.1H1.28a12 12 0 0 0 0 10.78l4.01-3.1Z"
+      />
+      <path
+        fill="#EA4335"
+        d="M12 4.76c1.76 0 3.34.61 4.58 1.8l3.44-3.44C17.95 1.19 15.24 0 12 0A12 12 0 0 0 1.28 6.61l4.01 3.1C6.23 6.87 8.88 4.76 12 4.76Z"
+      />
+    </svg>
+  )
+}
 
 function getInitialPortal() {
   if (typeof window === 'undefined') return 'customer'
@@ -41,6 +66,7 @@ export default function AuthScreen({ onAuthenticated }) {
   const [address, setAddress] = useState('Indiranagar 100ft Rd, Bengaluru')
 
   const [selectedPreset, setSelectedPreset] = useState(PROFILE_PRESETS[0].id)
+  const [showNeonAuth, setShowNeonAuth] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
 
@@ -86,6 +112,28 @@ export default function AuthScreen({ onAuthenticated }) {
     } catch (err) {
       setError(err.message || 'Authentication failed.')
     } finally {
+      setBusy(false)
+    }
+  }
+
+  const handleGoogleSignIn = async () => {
+    if (!authClient) {
+      setError('Google Sign-In requires VITE_NEON_AUTH_URL in frontend/.env.local.')
+      return
+    }
+    setError('')
+    setBusy(true)
+    try {
+      const res = await authClient.signIn.social({
+        provider: 'google',
+        callbackURL: window.location.origin,
+      })
+      if (res?.error) {
+        setError(res.error.message || 'Could not start Google Sign-In.')
+        setBusy(false)
+      }
+    } catch (err) {
+      setError(err?.message || 'Google Sign-In failed.')
       setBusy(false)
     }
   }
@@ -295,6 +343,29 @@ export default function AuthScreen({ onAuthenticated }) {
             >
               <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
               <span>{error}</span>
+            </div>
+          )}
+
+          {!isAdmin && isNeonAuthConfigured && (
+            <div className="space-y-4">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={handleGoogleSignIn}
+                className="w-full h-12 rounded-xl bg-white border border-slate-300 hover:bg-slate-50 hover:border-slate-400 text-slate-800 font-bold text-sm inline-flex items-center justify-center gap-2.5 shadow-xs transition-all cursor-pointer disabled:opacity-60"
+              >
+                <GoogleIcon className="w-5 h-5" />
+                <span>Continue with Google</span>
+              </button>
+
+              <div className="relative">
+                <div className="absolute inset-0 flex items-center">
+                  <div className="w-full border-t border-slate-200" />
+                </div>
+                <div className="relative flex justify-center text-[10px] font-bold uppercase tracking-wider">
+                  <span className="bg-white px-2.5 text-slate-400">or with email</span>
+                </div>
+              </div>
             </div>
           )}
 
@@ -511,6 +582,17 @@ export default function AuthScreen({ onAuthenticated }) {
                   <Sparkles className="w-4 h-4" />
                   Try Guest Demo (No Signup)
                 </button>
+              </div>
+
+              <div className="pt-2 border-t border-slate-100 space-y-2.5">
+                <button
+                  type="button"
+                  onClick={() => setShowNeonAuth((v) => !v)}
+                  className="w-full text-center text-[11px] font-bold text-slate-600 hover:text-[#0F8A65] cursor-pointer"
+                >
+                  {showNeonAuth ? 'Hide' : 'Or test'} Neon Managed Better Auth (Email Sign-Up)
+                </button>
+                {showNeonAuth && <NeonAuthPanel />}
               </div>
             </>
           )}

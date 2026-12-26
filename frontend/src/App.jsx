@@ -10,6 +10,7 @@ import {
 } from 'lucide-react'
 import {
   createProfileSession,
+  exchangeNeonToken,
   getCart,
   getCurrentUser,
   getHealth,
@@ -20,6 +21,7 @@ import {
   setAuthExpiredHandler,
   updateCustomerProfile,
 } from './api/client'
+import { authClient } from './lib/neonAuth'
 import AdminDashboard from './components/AdminDashboard'
 import AuthScreen from './components/AuthScreen'
 import CartDrawer from './components/CartDrawer'
@@ -40,9 +42,13 @@ const EMPTY_FILTERS = {
 }
 
 export default function App() {
-  const [authState, setAuthState] = useState(() =>
-    getStoredSession()?.token ? 'checking' : 'unauthenticated'
-  ) // checking | unauthenticated | customer | admin
+  const [authState, setAuthState] = useState(() => {
+    if (getStoredSession()?.token) return 'checking'
+    if (typeof window !== 'undefined' && window.location.search.includes('neon_auth_session_verifier')) {
+      return 'checking'
+    }
+    return 'unauthenticated'
+  }) // checking | unauthenticated | customer | admin
   const [sessionUser, setSessionUser] = useState(() => getStoredSession()?.user || null)
   const [authMode, setAuthMode] = useState(() => getStoredSession()?.authMode || 'guest')
   const [profile, setProfile] = useState(() => getStoredSession()?.profile || DEFAULT_PROFILE)
@@ -113,26 +119,60 @@ export default function App() {
     return () => clearTimeout(timer)
   }, [searchQuery])
 
-  // Verify existing stored token once on load
+  // Verify existing stored token or complete Google OAuth / Neon Auth callback on load
   useEffect(() => {
     if (authState !== 'checking') return undefined
     let active = true
-    getCurrentUser()
-      .then((session) => {
-        if (!active) return
-        setSessionUser(session.user)
-        setProfile(session.profile)
-        setAuthMode(session.authMode)
-        setAuthState(session.user?.role === 'admin' ? 'admin' : 'customer')
-      })
-      .catch(() => {
-        if (!active) return
-        setAuthState('unauthenticated')
-      })
+
+    const completeAuthCheck = async () => {
+      const hasVerifier = window.location.search.includes('neon_auth_session_verifier')
+      if (getStoredSession()?.token && !hasVerifier) {
+        try {
+          const session = await getCurrentUser()
+          if (!active) return
+          setSessionUser(session.user)
+          setProfile(session.profile)
+          setAuthMode(session.authMode)
+          setAuthState(session.user?.role === 'admin' ? 'admin' : 'customer')
+          return
+        } catch {
+          // Fall through to Neon Auth check or unauthenticated
+        }
+      }
+
+      if (authClient && hasVerifier) {
+        try {
+          // Ensure @neon/auth finishes exchanging neon_auth_session_verifier for a session cookie first
+          await authClient.getSession()
+          const tokenRes = await authClient.token()
+          const neonJwt = tokenRes?.data?.token
+          if (neonJwt) {
+            const session = await exchangeNeonToken(neonJwt, DEFAULT_PROFILE)
+            if (!active) return
+            window.history.replaceState({}, document.title, window.location.pathname + window.location.hash)
+            setSessionUser(session.user)
+            setProfile(session.profile)
+            setAuthMode(session.authMode)
+            setAuthState('customer')
+            showToast(`Signed in with Google (${session.user.email})`, 'success')
+            return
+          }
+        } catch (err) {
+          if (active) {
+            showToast(err?.message || 'Could not complete Google Sign-In.', 'error')
+          }
+        }
+        window.history.replaceState({}, document.title, window.location.pathname + window.location.hash)
+      }
+
+      if (active) setAuthState('unauthenticated')
+    }
+
+    completeAuthCheck()
     return () => {
       active = false
     }
-  }, [authState])
+  }, [authState, showToast])
 
   // Load initial health, cart, and latest order when entering customer storefront
   useEffect(() => {
@@ -214,6 +254,9 @@ export default function App() {
 
   const handleLogout = async () => {
     await logoutSession()
+    if (authClient) {
+      await authClient.signOut().catch(() => null)
+    }
     resetCustomerWorkspace()
     setSessionUser(null)
     setAuthMode('guest')
