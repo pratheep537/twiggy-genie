@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import secrets
 from contextvars import ContextVar
@@ -11,8 +12,11 @@ from typing import Annotated, Any
 from uuid import UUID
 
 import bcrypt
+import jwt
 from fastapi import Depends, Header, HTTPException, status
+from jwt import PyJWKClient
 
+from app.config import get_settings
 from app.db import get_pool, user_transaction
 from app.guardrails import (
     normalize_allergens,
@@ -167,6 +171,127 @@ async def login_with_password(
         "budget": int(row["budget_rupees"]),
     }
     return row["user_id"], raw_token, user_payload
+
+
+_jwks_clients: dict[str, PyJWKClient] = {}
+
+
+def _get_jwk_client(jwks_url: str) -> PyJWKClient:
+    client = _jwks_clients.get(jwks_url)
+    if client is None:
+        client = PyJWKClient(jwks_url, cache_keys=True, lifespan=300)
+        _jwks_clients[jwks_url] = client
+    return client
+
+
+async def verify_neon_auth_jwt(neon_token: str) -> dict[str, Any]:
+    """Verify a Neon Managed Better Auth EdDSA (Ed25519) JWT via JWKS."""
+    settings = get_settings()
+    if not settings.neon_auth_jwks_url or not settings.neon_auth_issuer:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Neon Auth is not configured on the backend.",
+        )
+
+    def _decode() -> dict[str, Any]:
+        jwk_client = _get_jwk_client(settings.neon_auth_jwks_url)
+        signing_key = jwk_client.get_signing_key_from_jwt(neon_token)
+        return jwt.decode(
+            neon_token,
+            signing_key.key,
+            algorithms=["EdDSA"],
+            issuer=settings.neon_auth_issuer,
+            audience=settings.neon_auth_issuer,
+            leeway=60,
+            options={"require": ["exp", "sub", "email"]},
+        )
+
+    try:
+        claims = await asyncio.to_thread(_decode)
+    except jwt.PyJWTError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail=f"Invalid Neon Auth token: {exc}",
+        ) from exc
+
+    email = str(claims.get("email") or "").strip().lower()
+    if not email or "@" not in email:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Neon Auth token did not contain a valid email.",
+        )
+    return claims
+
+
+async def login_or_create_oauth_customer(
+    *,
+    email: str,
+    address: str = "",
+    city: str = "Bengaluru",
+    diet: str = "veg",
+    allergens: list[str] | None = None,
+    budget_rupees: int = 500,
+) -> tuple[UUID, str, dict[str, Any]]:
+    """Link or create a customer account from a verified OAuth email (never grants admin)."""
+    clean_email = email.strip().lower()
+    pool = get_pool()
+    async with pool.acquire() as conn:
+        row = await conn.fetchrow("SELECT * FROM auth_lookup_login($1)", clean_email)
+        if row is not None:
+            actual_role = str(row["role"] or "customer")
+            if actual_role != "customer":
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="This email belongs to an Admin account. Sign in via the Admin Portal.",
+                )
+            raw_token, token_digest = generate_token()
+            expires_at = datetime.now(UTC) + timedelta(days=TOKEN_TTL_DAYS)
+            await conn.execute(
+                "SELECT auth_issue_token($1, $2, $3)",
+                row["user_id"],
+                token_digest,
+                expires_at,
+            )
+            user_payload = {
+                "user_id": str(row["user_id"]),
+                "email": row["email"],
+                "role": "customer",
+                "address": row["address"] or "",
+                "city": row["city"],
+                "diet": row["diet"],
+                "allergens": list(row["allergens"] or ()),
+                "budget": int(row["budget_rupees"]),
+            }
+            return row["user_id"], raw_token, user_payload
+
+    canon_city = normalize_city(city)
+    canon_diet = normalize_diet(diet)
+    canon_allergens = normalize_allergens(allergens or [])
+    use_address = address.strip() or f"Central {canon_city}"
+    user_id, raw_token = await create_user_with_token(
+        email=clean_email,
+        password=None,
+        address=use_address,
+        city=canon_city,
+        diet=canon_diet,
+        allergens=canon_allergens,
+        budget_rupees=int(budget_rupees),
+        is_eval=False,
+    )
+    return (
+        user_id,
+        raw_token,
+        {
+            "user_id": str(user_id),
+            "email": clean_email,
+            "role": "customer",
+            "address": use_address,
+            "city": canon_city,
+            "diet": canon_diet,
+            "allergens": canon_allergens,
+            "budget": int(budget_rupees),
+        },
+    )
 
 
 async def revoke_bearer_token(raw_token: str) -> None:
