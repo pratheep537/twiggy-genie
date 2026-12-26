@@ -15,9 +15,14 @@ CREATE TABLE IF NOT EXISTS users (
     diet TEXT NOT NULL CHECK (diet IN ('veg', 'jain', 'eggetarian', 'nonveg')),
     allergens TEXT[] NOT NULL DEFAULT '{}',
     budget_rupees INT NOT NULL DEFAULT 500 CHECK (budget_rupees > 0),
+    role TEXT NOT NULL DEFAULT 'customer' CHECK (role IN ('customer', 'admin')),
     is_eval BOOLEAN NOT NULL DEFAULT FALSE,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+-- Idempotently add role column on existing Neon tables
+ALTER TABLE users ADD COLUMN IF NOT EXISTS role TEXT NOT NULL DEFAULT 'customer';
+ALTER TABLE users DROP CONSTRAINT IF EXISTS users_role_check;
+ALTER TABLE users ADD CONSTRAINT users_role_check CHECK (role IN ('customer', 'admin'));
 
 CREATE TABLE IF NOT EXISTS auth_tokens (
     token_hash CHAR(64) PRIMARY KEY,
@@ -247,9 +252,12 @@ BEGIN
 END;
 $$;
 
+DROP FUNCTION IF EXISTS auth_resolve_token(TEXT);
 CREATE OR REPLACE FUNCTION auth_resolve_token(p_token_hash TEXT)
 RETURNS TABLE (
     user_id UUID,
+    email TEXT,
+    role TEXT,
     city TEXT,
     lat DOUBLE PRECISION,
     lng DOUBLE PRECISION,
@@ -262,7 +270,7 @@ LANGUAGE sql
 SECURITY DEFINER
 SET search_path = public
 AS $$
-    SELECT u.id, u.city, u.lat, u.lng, u.diet, u.allergens, u.budget_rupees, u.address
+    SELECT u.id, u.email, u.role, u.city, u.lat, u.lng, u.diet, u.allergens, u.budget_rupees, u.address
     FROM auth_tokens t
     JOIN users u ON u.id = t.user_id
     WHERE t.token_hash = p_token_hash
@@ -270,13 +278,24 @@ AS $$
       AND t.expires_at > NOW();
 $$;
 
+DROP FUNCTION IF EXISTS auth_lookup_login(TEXT);
 CREATE OR REPLACE FUNCTION auth_lookup_login(p_email TEXT)
-RETURNS TABLE (user_id UUID, password_hash TEXT)
+RETURNS TABLE (
+    user_id UUID,
+    email TEXT,
+    role TEXT,
+    password_hash TEXT,
+    city TEXT,
+    diet TEXT,
+    allergens TEXT[],
+    budget_rupees INT,
+    address TEXT
+)
 LANGUAGE sql
 SECURITY DEFINER
 SET search_path = public
 AS $$
-    SELECT id, password_hash
+    SELECT id, email, role, password_hash, city, diet, allergens, budget_rupees, address
     FROM users
     WHERE lower(email) = lower(p_email);
 $$;
@@ -293,4 +312,234 @@ SET search_path = public
 AS $$
     INSERT INTO auth_tokens (token_hash, user_id, expires_at)
     VALUES (p_token_hash, p_user_id, p_expires_at);
+$$;
+
+CREATE OR REPLACE FUNCTION auth_revoke_token(p_token_hash TEXT)
+RETURNS VOID
+LANGUAGE sql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+    UPDATE auth_tokens
+    SET revoked_at = NOW()
+    WHERE token_hash = p_token_hash
+      AND revoked_at IS NULL;
+$$;
+
+-- 9. Narrow SECURITY DEFINER Admin Console Functions (every call re-verifies role='admin')
+CREATE OR REPLACE FUNCTION admin_overview(p_admin_id UUID)
+RETURNS TABLE (
+    total_users BIGINT,
+    total_customers BIGINT,
+    total_admins BIGINT,
+    total_orders BIGINT,
+    active_orders BIGINT,
+    cancelled_orders BIGINT,
+    total_revenue_rupees BIGINT,
+    guardrail_blocks_total BIGINT,
+    open_restaurants BIGINT,
+    total_restaurants BIGINT,
+    total_dishes BIGINT
+)
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM users WHERE id = p_admin_id AND role = 'admin') THEN
+        RAISE EXCEPTION 'admin_required';
+    END IF;
+
+    RETURN QUERY
+    SELECT
+        (SELECT COUNT(*) FROM users WHERE is_eval = FALSE),
+        (SELECT COUNT(*) FROM users WHERE role = 'customer' AND is_eval = FALSE),
+        (SELECT COUNT(*) FROM users WHERE role = 'admin'),
+        (SELECT COUNT(*) FROM orders),
+        (
+            SELECT COUNT(*) FROM orders
+            WHERE cancelled_at IS NULL
+              AND EXTRACT(EPOCH FROM (NOW() - placed_at)) < 360
+        ),
+        (SELECT COUNT(*) FROM orders WHERE cancelled_at IS NOT NULL),
+        COALESCE(
+            (SELECT SUM(total_rupees)::BIGINT FROM orders WHERE cancelled_at IS NULL),
+            0::BIGINT
+        ),
+        (SELECT COUNT(*) FROM guardrail_audit_log),
+        (SELECT COUNT(*) FROM restaurants WHERE is_open = TRUE),
+        (SELECT COUNT(*) FROM restaurants),
+        (SELECT COUNT(*) FROM dishes);
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION admin_list_orders(p_admin_id UUID, p_limit INT DEFAULT 50)
+RETURNS TABLE (
+    order_id UUID,
+    user_id UUID,
+    user_email TEXT,
+    restaurant_id TEXT,
+    restaurant_name TEXT,
+    city TEXT,
+    total_rupees INT,
+    eta_minutes INT,
+    placed_at TIMESTAMPTZ,
+    cancelled_at TIMESTAMPTZ,
+    db_now TIMESTAMPTZ
+)
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM users WHERE id = p_admin_id AND role = 'admin') THEN
+        RAISE EXCEPTION 'admin_required';
+    END IF;
+
+    RETURN QUERY
+    SELECT
+        o.id,
+        o.user_id,
+        COALESCE(u.email, 'guest-demo'),
+        o.restaurant_id,
+        r.name,
+        r.city,
+        o.total_rupees,
+        o.eta_minutes,
+        o.placed_at,
+        o.cancelled_at,
+        NOW()
+    FROM orders o
+    JOIN restaurants r ON r.id = o.restaurant_id
+    LEFT JOIN users u ON u.id = o.user_id
+    ORDER BY o.placed_at DESC
+    LIMIT GREATEST(1, LEAST(p_limit, 200));
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION admin_list_audit_logs(p_admin_id UUID, p_limit INT DEFAULT 100)
+RETURNS TABLE (
+    id BIGINT,
+    user_id UUID,
+    user_email TEXT,
+    tool_name TEXT,
+    rule_triggered TEXT,
+    detail JSONB,
+    created_at TIMESTAMPTZ
+)
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM users WHERE id = p_admin_id AND role = 'admin') THEN
+        RAISE EXCEPTION 'admin_required';
+    END IF;
+
+    RETURN QUERY
+    SELECT
+        g.id,
+        g.user_id,
+        COALESCE(u.email, 'guest-demo'),
+        g.tool_name,
+        g.rule_triggered,
+        g.detail,
+        g.created_at
+    FROM guardrail_audit_log g
+    LEFT JOIN users u ON u.id = g.user_id
+    ORDER BY g.created_at DESC
+    LIMIT GREATEST(1, LEAST(p_limit, 300));
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION admin_list_restaurants(
+    p_admin_id UUID,
+    p_query TEXT DEFAULT NULL,
+    p_city TEXT DEFAULT NULL,
+    p_limit INT DEFAULT 120
+)
+RETURNS TABLE (
+    restaurant_id TEXT,
+    name TEXT,
+    city TEXT,
+    cuisine TEXT,
+    rating REAL,
+    open_hours TEXT,
+    is_open BOOLEAN,
+    price_band INT,
+    injection_flagged BOOLEAN
+)
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM users WHERE id = p_admin_id AND role = 'admin') THEN
+        RAISE EXCEPTION 'admin_required';
+    END IF;
+
+    RETURN QUERY
+    SELECT
+        r.id,
+        r.name,
+        r.city,
+        r.cuisine,
+        r.rating,
+        r.open_hours,
+        r.is_open,
+        r.price_band,
+        r.injection_flagged
+    FROM restaurants r
+    WHERE (p_city IS NULL OR btrim(p_city) = '' OR lower(r.city) = lower(btrim(p_city)))
+      AND (
+          p_query IS NULL OR btrim(p_query) = ''
+          OR r.name ILIKE '%' || btrim(p_query) || '%'
+          OR r.cuisine ILIKE '%' || btrim(p_query) || '%'
+          OR r.id ILIKE '%' || btrim(p_query) || '%'
+      )
+    ORDER BY r.injection_flagged DESC, r.city ASC, r.name ASC
+    LIMIT GREATEST(1, LEAST(p_limit, 200));
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION admin_set_restaurant_open(
+    p_admin_id UUID,
+    p_restaurant_id TEXT,
+    p_is_open BOOLEAN
+)
+RETURNS TABLE (
+    restaurant_id TEXT,
+    name TEXT,
+    city TEXT,
+    cuisine TEXT,
+    rating REAL,
+    open_hours TEXT,
+    is_open BOOLEAN,
+    price_band INT,
+    injection_flagged BOOLEAN
+)
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM users WHERE id = p_admin_id AND role = 'admin') THEN
+        RAISE EXCEPTION 'admin_required';
+    END IF;
+
+    RETURN QUERY
+    UPDATE restaurants r
+    SET is_open = p_is_open
+    WHERE r.id = p_restaurant_id
+    RETURNING
+        r.id,
+        r.name,
+        r.city,
+        r.cuisine,
+        r.rating,
+        r.open_hours,
+        r.is_open,
+        r.price_band,
+        r.injection_flagged;
+END;
 $$;

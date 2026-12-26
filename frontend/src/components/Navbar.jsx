@@ -1,17 +1,20 @@
 import {
   ChevronDown,
   ClipboardList,
+  LogOut,
   MapPin,
   Search,
   ShieldCheck,
   ShoppingBag,
   Sparkles,
+  UserRound,
   X,
 } from 'lucide-react'
 import { allergenLabel, dietLabel, formatRupees } from '../constants'
 
 export default function Navbar({
   profile,
+  user,
   searchQuery,
   onSearchChange,
   cartItemCount,
@@ -22,6 +25,7 @@ export default function Navbar({
   onOpenOrders,
   onToggleGenie,
   onResetHome,
+  onLogout,
 }) {
   const allergenSummary =
     profile.allergens && profile.allergens.length > 0
@@ -170,6 +174,30 @@ export default function Navbar({
               <Sparkles className="w-4 h-4" />
               <span className="hidden xs:inline sm:inline">Ask Genie</span>
               <span className="hidden md:inline text-[11px] opacity-90">✨</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={onLogout}
+              className="inline-flex items-center gap-1.5 h-9 sm:h-10 px-2.5 sm:px-3 rounded-xl text-xs font-semibold text-slate-600 hover:text-slate-900 hover:bg-slate-100 transition-colors cursor-pointer"
+              title={
+                user?.email
+                  ? `Sign out (${user.email})`
+                  : 'Exit guest demo / Switch to login'
+              }
+              aria-label={user?.email ? `Sign out ${user.email}` : 'Sign in or switch account'}
+            >
+              {user?.email ? (
+                <>
+                  <LogOut className="w-4 h-4" />
+                  <span className="hidden xl:inline max-w-[110px] truncate">{user.email}</span>
+                </>
+              ) : (
+                <>
+                  <UserRound className="w-4 h-4" />
+                  <span className="hidden xl:inline">Sign In</span>
+                </>
+              )}
             </button>
           </div>
         </div>
