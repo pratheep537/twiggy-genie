@@ -8,6 +8,7 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 
 from app.auth import create_user_with_token
+from app.config import get_settings
 from app.db import close_db_pool, init_db_pool
 from app.group_solver import solve_group_order_from_snapshot
 from app.guardrails import check_dish_safety
@@ -154,6 +155,10 @@ def test_mcp_exposes_solve_group_order_tool() -> None:
 
 @pytest.mark.asyncio
 async def test_live_neon_group_order_safety_and_host_checkout() -> None:
+    app_url = get_settings().database_app_url
+    if not app_url or "twiggy_app:pass@host" in app_url:
+        pytest.skip("DATABASE_APP_URL not configured in this environment")
+
     await init_db_pool()
     try:
         _, host_tok = await create_user_with_token(
