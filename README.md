@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="https://twiggy-genie.onrender.com"><img src="https://img.shields.io/badge/Live%20Demo-Render-FC8019?style=flat-square&logo=render&logoColor=white" alt="Live Demo" /></a>
+  <a href="https://twiggy-genie-pnej.onrender.com"><img src="https://img.shields.io/badge/Live%20Demo-Render-FC8019?style=flat-square&logo=render&logoColor=white" alt="Live Demo" /></a>
   <img src="https://img.shields.io/badge/Python-3.12-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python 3.12" />
   <img src="https://img.shields.io/badge/FastAPI-Backend-009688?style=flat-square&logo=fastapi&logoColor=white" alt="FastAPI" />
   <img src="https://img.shields.io/badge/React%2019-Tailwind%20v4-61DAFB?style=flat-square&logo=react&logoColor=0B1220" alt="React 19 + Tailwind v4" />
@@ -26,11 +26,11 @@
 
 | Surface | URL | Notes |
 | --- | --- | --- |
-| **Customer Storefront** | https://twiggy-genie.onrender.com/ | Swiggy-inspired storefront, Genie AI split panel, Google Sign-In, cart & live delivery map |
-| **Admin Console (RBAC)** | https://twiggy-genie.onrender.com/#admin | Role-gated ops dashboard (`role = 'admin'`, no public admin signup) |
-| **Interactive API Docs (Swagger)** | https://twiggy-genie.onrender.com/docs | OpenAPI explorer for all REST endpoints |
-| **MCP v2 Streamable HTTP Endpoint** | https://twiggy-genie.onrender.com/mcp | Stateless Streamable HTTP MCP server (Bearer required) |
-| **Health Check** | https://twiggy-genie.onrender.com/health | Returns DB status + restaurant (120) & dish (3,000) counts |
+| **Customer Storefront** | https://twiggy-genie-pnej.onrender.com/ | Swiggy-inspired storefront, Genie AI split panel, Google Sign-In, cart & live delivery map |
+| **Admin Console (RBAC)** | https://twiggy-genie-pnej.onrender.com/#admin | Role-gated ops dashboard (`role = 'admin'`, no public admin signup) |
+| **Interactive API Docs (Swagger)** | https://twiggy-genie-pnej.onrender.com/docs | OpenAPI explorer for all REST endpoints |
+| **MCP v2 Streamable HTTP Endpoint** | https://twiggy-genie-pnej.onrender.com/mcp | Stateless Streamable HTTP MCP server (Bearer required) |
+| **Health Check** | https://twiggy-genie-pnej.onrender.com/health | Returns DB status + restaurant (120) & dish (3,000) counts |
 
 > **Render Free Tier Note:** Hosted on Render's Free plan (`singapore` region). The first visit after ~15 minutes of inactivity takes **~30–50 seconds** to wake the container and warm the in-memory catalog cache. Subsequent requests respond in milliseconds.
 
@@ -42,7 +42,7 @@
 `POST /api/eval/token` creates a fresh isolated `customer` user with the requested safety profile and returns a `twg_...` Bearer token usable on both `/api/*` and `/mcp`:
 
 ```bash
-curl -sS -X POST "https://twiggy-genie.onrender.com/api/eval/token" \
+curl -sS -X POST "https://twiggy-genie-pnej.onrender.com/api/eval/token" \
   -H "Content-Type: application/json" \
   -d '{"diet":"veg","allergens":["peanut"],"city":"Bengaluru","budget":500}'
 ```
@@ -59,7 +59,7 @@ Pass the returned token in the `Authorization` header:
 {
   "mcpServers": {
     "twiggy-genie": {
-      "url": "https://twiggy-genie.onrender.com/mcp",
+      "url": "https://twiggy-genie-pnej.onrender.com/mcp",
       "headers": {
         "Authorization": "Bearer <YOUR_TWG_TOKEN>"
       }
@@ -69,7 +69,7 @@ Pass the returned token in the `Authorization` header:
 ```
 
 ### 3. Test Logins & Incognito Access
-- **Instant Customer Demo (no signup):** Open https://twiggy-genie.onrender.com/ and click **`Skip for now →`** (calls `POST /api/eval/token` under the hood).
+- **Instant Customer Demo (no signup):** Open https://twiggy-genie-pnej.onrender.com/ and click **`Skip for now →`** (calls `POST /api/eval/token` under the hood).
 - **Customer Account:** Sign up with email/password or click **Continue with Google** (Neon Managed Better Auth + EdDSA JWKS exchange).
 - **Admin Console (`/#admin`):** Public admin signup is intentionally disabled. Provision an admin locally via `scripts/create_admin.py` using `DATABASE_ADMIN_URL` (no admin password is committed in this repository).
 
