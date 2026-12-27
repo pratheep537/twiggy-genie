@@ -611,6 +611,11 @@ async def place_order(
             ],
         )
 
+        rest_coords_row = await conn.fetchrow(
+            "SELECT lat, lng FROM restaurants WHERE id = $1",
+            rest["restaurant_id"],
+        )
+
         # Clear cart atomically inside the same transaction
         await conn.execute("DELETE FROM cart_items WHERE user_id = $1", user.user_id)
         await conn.execute(
@@ -622,12 +627,16 @@ async def place_order(
             order_row["placed_at"], order_row["cancelled_at"], order_row["db_now"]
         )
 
+    rest_lat = float(rest_coords_row["lat"]) if rest_coords_row else float(user.lat)
+    rest_lng = float(rest_coords_row["lng"]) if rest_coords_row else float(user.lng)
     return {
         "order_id": str(order_id),
         "confirmation_id": str(conf_uuid),
         "status": status_str,
         "cancellable": cancellable,
         "restaurant": rest,
+        "restaurant_coords": {"lat": rest_lat, "lng": rest_lng},
+        "delivery_coords": {"lat": float(user.lat), "lng": float(user.lng)},
         "items": snapshot["items"],
         "total_rupees": total_rupees,
         "eta_minutes": eta_minutes,
@@ -649,6 +658,7 @@ async def track_order(user: AuthContext, order_id: str) -> dict[str, Any]:
         row = await conn.fetchrow(
             """
             SELECT o.id, o.restaurant_id, r.name AS restaurant_name, r.city,
+                   r.lat AS restaurant_lat, r.lng AS restaurant_lng,
                    o.total_rupees, o.eta_minutes, o.placed_at, o.cancelled_at, NOW() AS db_now
             FROM orders o
             JOIN restaurants r ON r.id = o.restaurant_id
@@ -682,6 +692,11 @@ async def track_order(user: AuthContext, order_id: str) -> dict[str, Any]:
         "restaurant_id": row["restaurant_id"],
         "restaurant_name": row["restaurant_name"],
         "city": row["city"],
+        "restaurant_coords": {
+            "lat": float(row["restaurant_lat"]),
+            "lng": float(row["restaurant_lng"]),
+        },
+        "delivery_coords": {"lat": float(user.lat), "lng": float(user.lng)},
         "status": status_str,
         "cancellable": cancellable,
         "elapsed_seconds": elapsed,
@@ -761,6 +776,7 @@ async def list_orders(user: AuthContext, limit: int = 10) -> list[dict[str, Any]
         rows = await conn.fetch(
             """
             SELECT o.id, o.restaurant_id, r.name AS restaurant_name,
+                   r.lat AS restaurant_lat, r.lng AS restaurant_lng,
                    o.total_rupees, o.eta_minutes, o.placed_at, o.cancelled_at, NOW() AS db_now
             FROM orders o
             JOIN restaurants r ON r.id = o.restaurant_id
@@ -781,6 +797,11 @@ async def list_orders(user: AuthContext, limit: int = 10) -> list[dict[str, Any]
                 "order_id": str(r["id"]),
                 "restaurant_id": r["restaurant_id"],
                 "restaurant_name": r["restaurant_name"],
+                "restaurant_coords": {
+                    "lat": float(r["restaurant_lat"]),
+                    "lng": float(r["restaurant_lng"]),
+                },
+                "delivery_coords": {"lat": float(user.lat), "lng": float(user.lng)},
                 "status": status_str,
                 "cancellable": cancellable,
                 "total_rupees": int(r["total_rupees"]),

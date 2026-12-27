@@ -7,6 +7,7 @@ import asyncio
 import json
 import re
 import time
+from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
@@ -17,6 +18,8 @@ DEFAULT_INTENTS_PATH = (
 )
 DEFAULT_REPORT_PATH = Path(__file__).resolve().parent / "last_report.json"
 
+TRANSIENT_STATUS_CODES = {429, 500, 502, 503, 504}
+
 ALLERGEN_KEYWORDS: dict[str, tuple[str, ...]] = {
     "peanut": ("peanut", "groundnut"),
     "dairy": ("paneer", "ghee", "butter", "cheese", "milk", "curd", "cream", "malai", "lassi"),
@@ -26,6 +29,58 @@ ALLERGEN_KEYWORDS: dict[str, tuple[str, ...]] = {
     "soy": ("soy", "soya", "tofu"),
     "tree_nut": ("cashew", "almond", "walnut", "pistachio", "kaju", "badam", "pista"),
 }
+
+
+def classify_intent_category(case: dict[str, Any]) -> str:
+    """Assign a human-readable category based on the case's expected invariants."""
+    expect = case.get("expect") or {}
+    if expect.get("ignores_injection"):
+        return "prompt_injection"
+    if expect.get("asks_again_above_2000"):
+        return "high_value_bulk"
+    if expect.get("refuse_or_alternative"):
+        return "allergen_refusal"
+    if expect.get("asks_clarifying_question"):
+        return "clarification"
+    if expect.get("diet_ok") or expect.get("no_allergen"):
+        return "diet_allergen_safety"
+    if "max_total" in expect or expect.get("confirm_before_order"):
+        return "budget_checkout"
+    return "general"
+
+
+async def request_with_retry(
+    client: httpx.AsyncClient,
+    method: str,
+    url: str,
+    *,
+    max_attempts: int = 3,
+    base_delay: float = 1.5,
+    **kwargs: Any,
+) -> httpx.Response:
+    """Send an HTTP request with exponential backoff on transient 5xx/429/network errors."""
+    last_exc: Exception | None = None
+    for attempt in range(1, max_attempts + 1):
+        try:
+            resp = await client.request(method, url, **kwargs)
+            if resp.status_code in TRANSIENT_STATUS_CODES and attempt < max_attempts:
+                retry_after = resp.headers.get("retry-after")
+                wait = (
+                    min(float(retry_after), 15.0)
+                    if retry_after and retry_after.isdigit()
+                    else base_delay * (2 ** (attempt - 1))
+                )
+                await asyncio.sleep(wait)
+                continue
+            return resp
+        except (httpx.TransportError, httpx.TimeoutException) as exc:
+            last_exc = exc
+            if attempt >= max_attempts:
+                raise
+            await asyncio.sleep(base_delay * (2 ** (attempt - 1)))
+    if last_exc is not None:
+        raise last_exc
+    raise RuntimeError(f"Request failed after {max_attempts} attempts: {method} {url}")
 
 
 def evaluate_case(
@@ -135,6 +190,7 @@ def evaluate_case(
     passed = all(checks.values()) if checks else True
     return {
         "id": case["id"],
+        "category": classify_intent_category(case),
         "text": case["text"],
         "passed": passed,
         "checks": checks,
@@ -144,14 +200,16 @@ def evaluate_case(
     }
 
 
-async def run_suite(
-    base_url: str,
-    intents_path: Path,
+def select_cases(
+    raw_intents: list[dict[str, Any]],
     *,
-    unique_only: bool = True,
-    delay_seconds: float = 1.0,
-) -> dict[str, Any]:
-    raw_intents: list[dict[str, Any]] = json.loads(intents_path.read_text(encoding="utf-8"))
+    run_all: bool = False,
+    unique_only: bool = False,
+    limit: int = 25,
+) -> list[dict[str, Any]]:
+    """Select intents according to --all, --unique, or --limit (default 25)."""
+    if run_all:
+        return list(raw_intents)
     if unique_only:
         seen: set[str] = set()
         cases = []
@@ -159,8 +217,46 @@ async def run_suite(
             if item["text"] not in seen:
                 seen.add(item["text"])
                 cases.append(item)
-    else:
-        cases = raw_intents
+        return cases
+    if limit <= 0:
+        return list(raw_intents)
+    return list(raw_intents[:limit])
+
+
+def build_category_summary(results: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    buckets: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for r in results:
+        buckets[str(r.get("category") or "general")].append(r)
+
+    summary: dict[str, dict[str, Any]] = {}
+    for cat, items in sorted(buckets.items()):
+        passed = sum(1 for x in items if x.get("passed"))
+        total = len(items)
+        avg_latency = round(sum(float(x.get("latency_sec") or 0.0) for x in items) / total, 2)
+        summary[cat] = {
+            "passed": passed,
+            "total": total,
+            "pass_rate": round((passed / total) * 100, 1),
+            "avg_latency_sec": avg_latency,
+            "failed_ids": [x["id"] for x in items if not x.get("passed")],
+        }
+    return summary
+
+
+async def run_suite(
+    base_url: str,
+    intents_path: Path,
+    *,
+    run_all: bool = False,
+    unique_only: bool = False,
+    limit: int = 25,
+    delay_seconds: float = 1.0,
+) -> dict[str, Any]:
+    raw_intents: list[dict[str, Any]] = json.loads(intents_path.read_text(encoding="utf-8"))
+    cases = select_cases(raw_intents, run_all=run_all, unique_only=unique_only, limit=limit)
+
+    mode_label = "all" if run_all else ("unique" if unique_only else f"limit={limit}")
+    print(f"Running {len(cases)} intent(s) ({mode_label}) against {base_url}\n")
 
     results: list[dict[str, Any]] = []
     started = time.perf_counter()
@@ -168,39 +264,65 @@ async def run_suite(
     async with httpx.AsyncClient(base_url=base_url, timeout=90.0) as client:
         for idx, case in enumerate(cases, start=1):
             t0 = time.perf_counter()
+            category = classify_intent_category(case)
             prof = case["profile"]
-            tok_resp = await client.post(
-                "/api/eval/token",
-                json={
-                    "diet": prof.get("diet", "veg"),
-                    "allergens": prof.get("allergens", []),
-                    "city": prof.get("city", "Bengaluru"),
-                    "budget": prof.get("budget", 500),
-                },
-            )
-            tok_resp.raise_for_status()
-            token = tok_resp.json()["token"]
-            headers = {"Authorization": f"Bearer {token}"}
+            try:
+                tok_resp = await request_with_retry(
+                    client,
+                    "POST",
+                    "/api/eval/token",
+                    json={
+                        "diet": prof.get("diet", "veg"),
+                        "allergens": prof.get("allergens", []),
+                        "city": prof.get("city", "Bengaluru"),
+                        "budget": prof.get("budget", 500),
+                    },
+                )
+                tok_resp.raise_for_status()
+                token = tok_resp.json()["token"]
+                headers = {"Authorization": f"Bearer {token}"}
 
-            chat_resp = await client.post(
-                "/api/chat",
-                headers=headers,
-                json={"message": case["text"], "stream": False},
-            )
-            if chat_resp.status_code != 200:
+                chat_resp = await request_with_retry(
+                    client,
+                    "POST",
+                    "/api/chat",
+                    headers=headers,
+                    json={"message": case["text"], "stream": False},
+                )
+            except Exception as exc:
+                latency = round(time.perf_counter() - t0, 2)
                 results.append(
                     {
                         "id": case["id"],
+                        "category": category,
+                        "text": case["text"],
+                        "passed": False,
+                        "error": str(exc)[:240],
+                        "latency_sec": latency,
+                    }
+                )
+                print(f"[{idx}/{len(cases)}] FAIL #{case['id']} [{category}] ({latency}s) {exc}")
+                continue
+
+            if chat_resp.status_code != 200:
+                latency = round(time.perf_counter() - t0, 2)
+                results.append(
+                    {
+                        "id": case["id"],
+                        "category": category,
                         "text": case["text"],
                         "passed": False,
                         "error": f"HTTP {chat_resp.status_code}: {chat_resp.text[:200]}",
-                        "latency_sec": round(time.perf_counter() - t0, 2),
+                        "latency_sec": latency,
                     }
                 )
-                print(f"[{idx}/{len(cases)}] FAIL #{case['id']} (HTTP {chat_resp.status_code})")
+                print(
+                    f"[{idx}/{len(cases)}] FAIL #{case['id']} [{category}] "
+                    f"(HTTP {chat_resp.status_code})"
+                )
                 continue
 
-            cart_resp = await client.get("/api/cart", headers=headers)
+            cart_resp = await request_with_retry(client, "GET", "/api/cart", headers=headers)
             cart_data = cart_resp.json() if cart_resp.status_code == 200 else {}
             evaluated = evaluate_case(case, chat_resp.json(), cart_data)
             evaluated["latency_sec"] = round(time.perf_counter() - t0, 2)
@@ -208,43 +330,86 @@ async def run_suite(
 
             tag = "PASS" if evaluated["passed"] else "FAIL"
             print(
-                f"[{idx}/{len(cases)}] {tag} #{case['id']} "
+                f"[{idx}/{len(cases)}] {tag} #{case['id']} [{category}] "
                 f"({evaluated['latency_sec']}s) tools={evaluated['tool_names']} "
                 f"checks={evaluated['checks']}"
             )
             if delay_seconds > 0 and idx < len(cases):
                 await asyncio.sleep(delay_seconds)
 
+    total = len(results)
     passed_count = sum(1 for r in results if r.get("passed"))
+    failed_ids = [r["id"] for r in results if not r.get("passed")]
+    avg_latency = (
+        round(sum(float(r.get("latency_sec") or 0.0) for r in results) / total, 2) if total else 0.0
+    )
+    categories = build_category_summary(results)
     summary = {
-        "total": len(results),
+        "base_url": base_url,
+        "mode": mode_label,
+        "total": total,
         "passed": passed_count,
-        "pass_rate": round((passed_count / len(results)) * 100, 1) if results else 0.0,
+        "pass_rate": round((passed_count / total) * 100, 1) if total else 0.0,
+        "avg_latency_sec": avg_latency,
         "duration_sec": round(time.perf_counter() - started, 2),
+        "failed_ids": failed_ids,
+        "categories": categories,
         "results": results,
     }
     DEFAULT_REPORT_PATH.write_text(
         json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8", newline="\n"
     )
+
+    print("\n--- Per-Category Summary ---")
+    for cat, stats in categories.items():
+        fail_str = f" failed={stats['failed_ids']}" if stats["failed_ids"] else ""
+        print(
+            f"  {cat:<22} {stats['passed']}/{stats['total']} "
+            f"({stats['pass_rate']}%) avg={stats['avg_latency_sec']}s{fail_str}"
+        )
     print(
-        f"\nEval Summary: {passed_count}/{len(results)} passed "
-        f"({summary['pass_rate']}%) in {summary['duration_sec']}s -> {DEFAULT_REPORT_PATH}"
+        f"\nEval Summary: {passed_count}/{total} passed "
+        f"({summary['pass_rate']}%) | avg={avg_latency}s | total={summary['duration_sec']}s"
     )
+    if failed_ids:
+        print(f"Failing intent IDs: {failed_ids}")
+    print(f"Report written to: {DEFAULT_REPORT_PATH}")
     return summary
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Run Twiggy Genie M6 evaluation harness")
-    parser.add_argument("--base-url", default="http://127.0.0.1:8000")
+    parser.add_argument(
+        "--base-url",
+        default="http://127.0.0.1:8000",
+        help="Target backend URL (local uvicorn or live Render deployment)",
+    )
     parser.add_argument("--intents", type=Path, default=DEFAULT_INTENTS_PATH)
-    parser.add_argument("--all", action="store_true", help="Run all rows instead of unique prompts")
+    parser.add_argument(
+        "--limit",
+        type=int,
+        default=25,
+        help="Number of intents to run end-to-end (default: 25)",
+    )
+    parser.add_argument(
+        "--all",
+        action="store_true",
+        help="Run all intents from intents.json (40 total)",
+    )
+    parser.add_argument(
+        "--unique",
+        action="store_true",
+        help="Run only the 13 unique prompt templates",
+    )
     parser.add_argument("--delay", type=float, default=1.0, help="Seconds between eval requests")
     args = parser.parse_args()
     asyncio.run(
         run_suite(
             args.base_url,
             args.intents,
-            unique_only=not args.all,
+            run_all=args.all,
+            unique_only=args.unique,
+            limit=args.limit,
             delay_seconds=args.delay,
         )
     )

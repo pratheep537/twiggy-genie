@@ -10,6 +10,7 @@ __pycache__/
 .env.*
 !.env.example
 data/
+evals/last_report.json
 
 # Frontend
 frontend/node_modules/

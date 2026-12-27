@@ -22,3 +22,5 @@ services:
         sync: false
       - key: VITE_NEON_AUTH_URL
         sync: false
+      - key: VITE_MAPBOX_TOKEN
+        sync: false
