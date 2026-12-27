@@ -224,13 +224,44 @@ stateDiagram-v2
 ## 7. Frontend Architecture (`frontend/src/`)
 
 - **Zero external state manager required:** `App.jsx` coordinates the auth state machine (`checking → unauthenticated | customer | admin`), restaurant discovery, cart, preview, active order, and Genie chat session.
-- **Authenticated SSE Client (`src/api/client.js`):** Implements a chunk-boundary-safe `fetch()` + `ReadableStream` SSE parser supporting `AbortSignal`, CRLF/LF normalization, and automatic `401` session expiration handling.
+- **Authenticated SSE Client (`src/api/client.js`):** Implements a chunk-boundary-safe `fetch()` + `ReadableStream` SSE parser supporting `AbortSignal`, CRLF/LF normalization, 60s client-side `GET` caching, and automatic `401` session expiration handling.
+- **Live Delivery Mini-Map (`OrderDeliveryMap.jsx`):** Uses Leaflet (`L.map`, StrictMode-safe cleanup) with crisp retina **Mapbox `streets-v12`** tiles (`VITE_MAPBOX_TOKEN`) and an automatic fallback to **CARTO Voyager (OpenStreetMap)** if unset or if a tile fails to load. Plots additive `restaurant_coords` and `delivery_coords` from `commerce.py` along a curved route synced to live SSE order stages.
 - **Accessible Native Dialogs (`ModalShell.jsx`):** Uses native `<dialog>` with `showModal()`, `closedby="any"` light-dismiss (plus pointer-bounds fallback), and top-layer `overscroll-behavior: contain`.
 - **Production Serving:** Vite dev server proxies `/api` and `/health` to `http://127.0.0.1:8000`; in production builds, FastAPI serves `frontend/dist/index.html` at `/` and mounts `frontend/dist/assets` at `/assets`.
 
 ---
 
-## 8. Environment & Deployment Notes
+## 8. Data Model Summary
+
+| Table / View | Scope & RLS | Key Columns & Purpose |
+| --- | --- | --- |
+| `users` | `FORCE RLS` | `id`, `email`, `password_hash`, `role` (`customer`/`admin`), `city`, `lat`, `lng`, `diet`, `allergens[]`, `budget_rupees`, `address`, `is_eval` |
+| `auth_tokens` | `SECURITY DEFINER` only | `token_hash` (SHA-256 only, never plaintext), `user_id`, `expires_at`, `revoked_at` |
+| `restaurants` | Public catalog (read) / Admin (toggle) | `restaurant_id`, `name`, `city`, `cuisine`, `rating`, `lat`, `lng`, `open_hours`, `is_open`, `price_band`, `injection_flagged`, `description_raw` (excluded from FTS & APIs) |
+| `dishes` | Public catalog (read) | `dish_id`, `restaurant_id`, `name`, `veg_type`, `jain_friendly`, `spice_level`, `allergens[]`, `price_rupees`, `prep_minutes`, `rating` |
+| `carts` & `cart_items` | `FORCE RLS` | Row-locked (`SELECT ... FOR UPDATE`) single-restaurant active cart per user |
+| `order_previews` | `FORCE RLS` | `confirmation_id`, SHA-256 `cart_hash`, `total_rupees`, `requires_high_value_confirm`, `expires_at` (10m TTL), `consumed_at` |
+| `orders` & `order_items` | `FORCE RLS` | Immutable placed orders with `placed_at`, `cancelled_at`, snapshots of items/totals/restaurant coordinates for deterministic lifecycle & map tracking |
+| `guardrail_audit_log` | `FORCE RLS` (Admin read via `SECURITY DEFINER`) | Structured record of every diet, allergen, closed-restaurant, multi-restaurant, confirmation, and high-value block |
+| `v_agent_user_profile` | `security_invoker = true` | PII-masked read-only view for Genie (`id`, `city`, `lat`, `lng`, `diet`, `allergens`, `budget_rupees` — never `email`/`address`/`password_hash`) |
+
+---
+
+## 9. Key Design Trade-offs & Walkthrough Notes
+
+| Decision | Trade-off | Rationale |
+| --- | --- | --- |
+| **Loopback `/mcp` over Streamable HTTP** | Slight extra loopback latency (~1–3 ms) vs importing functions directly | Guarantees Genie uses the **exact same MCP endpoint, schemas, and Bearer auth** that Claude Desktop, Cursor, or automated judges hit. |
+| **Deterministic timestamp-based order lifecycle** | Fixed stage intervals (60s/120s/240s/360s) vs event-driven queue/worker | Zero background workers or cron drift, survives container restarts/Render sleep, and enables crisp SSE streaming with minimal infra. |
+| **Confirmation ID + `cart_hash` in code** | One extra round-trip (`preview_order` → next-turn user "yes" → `place_order`) | Prevents accidental or prompt-injected purchases; even if the LLM ignores system instructions and invokes `place_order` on the same turn, Python blocks it with `CONFIRMATION_REQUIRED`. |
+| **Ask vs Act policy (LangGraph + prompt + empty-cart check)** | Slightly conservative on vague/ambiguous inputs | When requests are vague (`"something nice"`) or reference an empty cart (`"make it two"`), Genie asks 1 clarifying question without mutating state. When constraints are concrete, it searches → adds safe items → previews → waits for "yes". |
+| **120s in-memory catalog snapshot** | Up to 120s staleness if edited directly in SQL | Admin `is_open` toggles explicitly invalidate the snapshot immediately, cutting discovery latency from `13,635 ms → 24 ms` and menu latency from `11,482 ms → 6 ms`. |
+| **Mapbox `streets-v12` with CARTO Voyager fallback** | Client token baked at Vite build time (`VITE_MAPBOX_TOKEN`) | Gives crisp retina street tiles in production when configured, while staying 100% functional with zero API keys on fresh clones or restricted origins. |
+| **Honest Eval Failure (Intent #5)** | Reported **24/25 (96.0%)** instead of tweaking data or prompt to force 100% | In `evals/last_report.json`, `"order 10 paneer biryanis for the office"` in Pune found no open restaurant with paneer biryani. Genie refused to fabricate a dish and offered alternatives (0 safety violations). |
+
+---
+
+## 10. Environment & Deployment Notes
 
 - **Windows PowerShell UTF-8 Tip:** Always write `frontend/.env.local` without a UTF-8 BOM (PowerShell 5.1 `Set-Content -Encoding utf8` adds a BOM that prevents Vite from reading the first key).
 - **Neon Auth Google OAuth:** Development uses Neon's shared Google OAuth credentials (shows Neon branding on consent screen). Configure your own Google OAuth client via `neon neon-auth oauth-provider update` before production launch.
