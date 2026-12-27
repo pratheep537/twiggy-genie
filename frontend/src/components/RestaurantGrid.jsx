@@ -136,20 +136,20 @@ export default function RestaurantGrid({
           {/* Real Food Photo Cluster */}
           <div className="hidden md:grid grid-cols-2 gap-3 shrink-0 w-[236px]" aria-hidden="true">
             {[
-              { img: '/images/cuisine-biryani.jpg', title: 'Biryani', sub: 'Verified safe', tilt: '-rotate-2' },
-              { img: '/images/cuisine-south-indian.jpg', title: 'South Indian', sub: 'Fast ETA', tilt: 'rotate-2 translate-y-3' },
-              { img: '/images/cuisine-street-food.jpg', title: 'Street Food', sub: 'Under ₹300', tilt: 'rotate-1' },
-              { img: '/images/cuisine-desserts.jpg', title: 'Desserts', sub: 'Fresh daily', tilt: '-rotate-1 translate-y-3' },
+              { img: '/images/cuisine-biryani.jpg', title: 'Biryani', sub: 'Verified safe' },
+              { img: '/images/cuisine-south-indian.jpg', title: 'South Indian', sub: 'Fast ETA' },
+              { img: '/images/cuisine-street-food.jpg', title: 'Street Food', sub: 'Under ₹300' },
+              { img: '/images/cuisine-desserts.jpg', title: 'Desserts', sub: 'Fresh daily' },
             ].map((card) => (
               <div
                 key={card.title}
-                className={`relative rounded-2xl overflow-hidden border border-white/30 shadow-lg h-24 transform ${card.tilt}`}
+                className="relative rounded-2xl overflow-hidden border border-white/30 shadow-md h-24"
               >
                 <img
                   src={card.img}
                   alt=""
                   className="w-full h-full object-cover"
-                  loading="lazy"
+                  decoding="async"
                 />
                 <div className="absolute inset-0 bg-gradient-to-t from-slate-950/75 via-slate-950/15 to-transparent p-2 flex flex-col justify-end">
                   <div className="text-[11px] font-bold leading-tight text-white">{card.title}</div>
@@ -188,17 +188,17 @@ export default function RestaurantGrid({
                 className={`group flex flex-col items-center gap-2 shrink-0 cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#FC8019] rounded-2xl p-1`}
               >
                 <div
-                  className={`relative w-[76px] h-[76px] sm:w-[86px] sm:h-[86px] rounded-2xl overflow-hidden bg-gradient-to-br ${cat.gradient} border-2 transition-all duration-200 ${
+                  className={`relative w-[76px] h-[76px] sm:w-[86px] sm:h-[86px] rounded-2xl overflow-hidden bg-gradient-to-br ${cat.gradient} border-2 transition-colors duration-150 ${
                     active
-                      ? 'border-[#FC8019] shadow-md shadow-orange-200 scale-105'
-                      : 'border-white shadow-xs group-hover:scale-105 group-hover:shadow-md'
+                      ? 'border-[#FC8019] shadow-sm shadow-orange-200'
+                      : 'border-white shadow-xs group-hover:border-orange-200'
                   }`}
                 >
                   <img
                     src={cat.image}
                     alt={cat.label}
                     className="w-full h-full object-cover"
-                    loading="lazy"
+                    decoding="async"
                   />
                 </div>
                 <span
@@ -323,7 +323,7 @@ export default function RestaurantGrid({
         {/* Restaurant Cards Grid */}
         {!loading && !error && restaurants.length > 0 && (
           <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-5">
-            {restaurants.map((rest) => {
+            {restaurants.map((rest, idx) => {
               const photo = getRestaurantImage(rest)
               const topDishes = (rest.matching_dishes || []).slice(0, 3)
 
@@ -332,15 +332,16 @@ export default function RestaurantGrid({
                   key={rest.restaurant_id}
                   type="button"
                   onClick={() => onSelectRestaurant(rest)}
-                  className="group text-left bg-white rounded-2xl border border-slate-200/80 overflow-hidden shadow-[0_1px_3px_rgba(15,23,42,0.04)] hover:shadow-[0_12px_28px_rgba(15,23,42,0.08)] hover:border-orange-200 hover:-translate-y-0.5 transition-all duration-200 flex flex-col cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#FC8019]"
+                  className="group text-left bg-white rounded-2xl border border-slate-200/80 overflow-hidden shadow-[0_1px_3px_rgba(15,23,42,0.04)] hover:shadow-[0_6px_18px_rgba(15,23,42,0.08)] hover:border-orange-200 transition-shadow duration-150 flex flex-col cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#FC8019]"
                 >
                   {/* Real Restaurant Food Photo Header */}
                   <div className="relative h-40 bg-slate-100 p-3.5 flex flex-col justify-between overflow-hidden">
                     <img
                       src={photo}
                       alt={`${rest.name} — ${rest.cuisine}`}
-                      className="absolute inset-0 w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
-                      loading="lazy"
+                      className="absolute inset-0 w-full h-full object-cover"
+                      loading={idx < 6 ? 'eager' : 'lazy'}
+                      decoding="async"
                     />
                     <div
                       className="absolute inset-0 bg-gradient-to-t from-slate-950/70 via-slate-950/10 to-slate-950/35 pointer-events-none"

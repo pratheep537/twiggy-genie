@@ -18,11 +18,11 @@ async def init_db_pool(dsn: str | None = None) -> asyncpg.Pool:
         raise RuntimeError("DATABASE_APP_URL or DATABASE_ADMIN_URL must be configured")
     _pool = await asyncpg.create_pool(
         dsn=target_dsn,
-        min_size=1,
+        min_size=2,
         max_size=10,
         command_timeout=30,
         statement_cache_size=0,
-        max_inactive_connection_lifetime=60,
+        max_inactive_connection_lifetime=300,
     )
     return _pool
 

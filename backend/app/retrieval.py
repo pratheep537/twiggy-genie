@@ -6,14 +6,15 @@ prompt injections embedded in restaurant descriptions never reach models or affe
 
 from __future__ import annotations
 
+import asyncio
 import re
+import time
 from typing import Any
 
 from app.auth import AuthContext
-from app.db import user_transaction
+from app.db import get_pool
 from app.guardrails import (
     check_dish_safety,
-    compute_eta_minutes,
     compute_travel_minutes,
     find_conflicting_allergens,
     is_diet_allowed,
@@ -31,6 +32,90 @@ _QUERY_NOISE = re.compile(
 
 
 _KEEP_PLURAL = {"fries", "cookies", "brownies"}
+
+CATALOG_CACHE_TTL_SECONDS = 120.0
+_catalog_lock = asyncio.Lock()
+_catalog_cache: tuple[float, dict[str, dict[str, Any]], dict[str, list[dict[str, Any]]]] | None = (
+    None
+)
+
+
+def invalidate_catalog_cache() -> None:
+    """Clear in-memory catalogue snapshot (e.g., when admin toggles restaurant is_open)."""
+    global _catalog_cache
+    _catalog_cache = None
+
+
+async def _get_catalog_snapshot() -> tuple[
+    dict[str, dict[str, Any]], dict[str, list[dict[str, Any]]]
+]:
+    """Load public restaurants & dishes once per TTL (description_raw strictly excluded)."""
+    global _catalog_cache
+    now_mono = time.monotonic()
+    if _catalog_cache is not None and _catalog_cache[0] > now_mono:
+        return _catalog_cache[1], _catalog_cache[2]
+
+    async with _catalog_lock:
+        now_mono = time.monotonic()
+        if _catalog_cache is not None and _catalog_cache[0] > now_mono:
+            return _catalog_cache[1], _catalog_cache[2]
+
+        pool = get_pool()
+        async with pool.acquire() as conn:
+            rest_rows = await conn.fetch(
+                """
+                SELECT id, name, city, cuisine, lat, lng, rating, open_hours, is_open, price_band
+                FROM restaurants
+                """
+            )
+            dish_rows = await conn.fetch(
+                """
+                SELECT id, restaurant_id, name, veg_type, jain_friendly, spice_level,
+                       allergens, price_rupees, prep_minutes, rating
+                FROM dishes
+                ORDER BY rating DESC, price_rupees ASC
+                """
+            )
+
+        rest_map: dict[str, dict[str, Any]] = {}
+        for r in rest_rows:
+            rest_map[r["id"]] = {
+                "id": r["id"],
+                "name": r["name"],
+                "city": r["city"],
+                "cuisine": r["cuisine"],
+                "lat": float(r["lat"]),
+                "lng": float(r["lng"]),
+                "rating": float(r["rating"]),
+                "open_hours": r["open_hours"],
+                "is_open": bool(r["is_open"]),
+                "price_band": int(r["price_band"]),
+                "_haystack": f"{r['name']} {r['cuisine']} {r['city']}".lower(),
+            }
+
+        dishes_by_rest: dict[str, list[dict[str, Any]]] = {rid: [] for rid in rest_map}
+        for d in dish_rows:
+            rid = d["restaurant_id"]
+            if rid not in dishes_by_rest:
+                continue
+            dishes_by_rest[rid].append(
+                {
+                    "id": d["id"],
+                    "restaurant_id": rid,
+                    "name": d["name"],
+                    "veg_type": d["veg_type"],
+                    "jain_friendly": bool(d["jain_friendly"]),
+                    "spice_level": int(d["spice_level"]),
+                    "allergens": list(d["allergens"] or ()),
+                    "price_rupees": int(d["price_rupees"]),
+                    "prep_minutes": int(d["prep_minutes"]),
+                    "rating": float(d["rating"]),
+                    "_name_low": d["name"].lower(),
+                }
+            )
+
+        _catalog_cache = (now_mono + CATALOG_CACHE_TTL_SECONDS, rest_map, dishes_by_rest)
+        return rest_map, dishes_by_rest
 
 
 def _singularize_token(token: str) -> str:
@@ -52,17 +137,6 @@ def extract_food_keywords(raw_query: str | None) -> str:
     cleaned = _QUERY_NOISE.sub(" ", cleaned)
     tokens = [_singularize_token(t) for t in cleaned.split() if len(t) >= 2 and not t.isdigit()]
     return " ".join(tokens[:8])
-
-
-def _diet_sql_predicate(diet: str) -> str:
-    canon = normalize_diet(diet)
-    if canon == "jain":
-        return "d.veg_type = 'veg' AND d.jain_friendly = TRUE"
-    if canon == "veg":
-        return "d.veg_type = 'veg'"
-    if canon == "eggetarian":
-        return "d.veg_type IN ('veg', 'egg')"
-    return "TRUE"
 
 
 async def search_restaurants_and_dishes(
@@ -91,154 +165,102 @@ async def search_restaurants_and_dishes(
 
     keywords = extract_food_keywords(query)
     raw_query_clean = (query or "").strip()
-    diet_sql = _diet_sql_predicate(strictest_diet)
-    user_allergens = list(user.allergens)
-
-    params: list[Any] = [target_city, user_allergens]
-    clauses = ["lower(r.city) = lower($1)"]
-    if not include_closed:
-        clauses.append("r.is_open = TRUE")
-    if cuisine and cuisine.strip():
-        params.append(f"%{cuisine.strip()}%")
-        clauses.append(f"r.cuisine ILIKE ${len(params)}")
-    if min_rating is not None:
-        params.append(float(min_rating))
-        clauses.append(f"r.rating >= ${len(params)}")
-
-    dish_clauses = [
-        diet_sql,
-        "NOT (d.allergens && $2::text[])",
-    ]
-    if max_price is not None:
-        params.append(int(max_price))
-        dish_clauses.append(f"d.price_rupees <= ${len(params)}")
-    if min_spice_level is not None:
-        params.append(int(min_spice_level))
-        dish_clauses.append(f"d.spice_level >= ${len(params)}")
-    if max_spice_level is not None:
-        params.append(int(max_spice_level))
-        dish_clauses.append(f"d.spice_level <= ${len(params)}")
-
-    rank_expr = "0.0"
-    if keywords or raw_query_clean:
-        params.append(keywords or raw_query_clean)
-        kw_idx = len(params)
-        params.append(f"%{keywords or raw_query_clean}%")
-        like_idx = len(params)
-        rank_expr = (
-            f"(ts_rank(r.search_tsv, plainto_tsquery('simple', ${kw_idx})) * 1.2 + "
-            f"ts_rank(d.search_tsv, plainto_tsquery('simple', ${kw_idx})) * 1.5 + "
-            f"CASE WHEN r.name ILIKE ${like_idx} THEN 1.5 "
-            f"WHEN d.name ILIKE ${like_idx} THEN 1.2 ELSE 0.0 END)"
-        )
-
-    sql = f"""
-        SELECT
-            r.id AS restaurant_id,
-            r.name AS restaurant_name,
-            r.city,
-            r.cuisine,
-            r.lat,
-            r.lng,
-            r.rating AS restaurant_rating,
-            r.open_hours,
-            r.is_open,
-            r.price_band,
-            d.id AS dish_id,
-            d.name AS dish_name,
-            d.veg_type,
-            d.jain_friendly,
-            d.spice_level,
-            d.allergens,
-            d.price_rupees,
-            d.prep_minutes,
-            d.rating AS dish_rating,
-            ({rank_expr})::double precision AS relevance_score
-        FROM restaurants r
-        JOIN dishes d ON d.restaurant_id = r.id
-        WHERE {" AND ".join(clauses)}
-          AND {" AND ".join(dish_clauses)}
-        ORDER BY relevance_score DESC, r.rating DESC, d.rating DESC, d.price_rupees ASC
-        LIMIT 400
-    """
-
-    async with user_transaction(user.user_id) as conn:
-        rows = await conn.fetch(sql, *params)
-
-    # Layer-2 Python allergen text scan + ETA filter + restaurant grouping
-    grouped: dict[str, dict[str, Any]] = {}
     kw_tokens = [t.lower() for t in keywords.split()] if keywords else []
+    phrase_low = (keywords or raw_query_clean).lower()
+    cuisine_low = cuisine.strip().lower() if cuisine and cuisine.strip() else ""
+    target_city_low = target_city.lower()
 
-    for row in rows:
-        # Dual-scan allergen defense in Python (catches name-only allergens & egg veg_type)
-        conflicts = find_conflicting_allergens(
-            user_allergens=user.allergens,
-            dish_name=row["dish_name"],
-            dish_allergens=list(row["allergens"] or ()),
-            dish_veg_type=row["veg_type"],
-        )
-        if conflicts:
-            continue
-        if not is_diet_allowed(strictest_diet, row["veg_type"], bool(row["jain_friendly"])):
-            continue
+    rest_map, dishes_by_rest = await _get_catalog_snapshot()
 
-        eta = compute_eta_minutes(
-            int(row["prep_minutes"]),
-            user.lat,
-            user.lng,
-            float(row["lat"]),
-            float(row["lng"]),
-        )
-        if max_eta_minutes is not None and eta > max_eta_minutes:
+    grouped: dict[str, dict[str, Any]] = {}
+    for rid, rest in rest_map.items():
+        if rest["city"].lower() != target_city_low:
+            continue
+        if not include_closed and not rest["is_open"]:
+            continue
+        if cuisine_low and cuisine_low not in rest["cuisine"].lower():
+            continue
+        if min_rating is not None and rest["rating"] < float(min_rating):
             continue
 
-        rel = float(row["relevance_score"])
-        if kw_tokens:
-            haystack = f"{row['restaurant_name']} {row['cuisine']} {row['dish_name']}".lower()
-            token_hits = sum(1 for tok in kw_tokens if tok in haystack)
-            rel += 0.25 * (token_hits / len(kw_tokens))
+        rest_name_low = rest["name"].lower()
+        rest_name_match = bool(phrase_low and phrase_low in rest_name_low)
+        travel_min = compute_travel_minutes(user.lat, user.lng, rest["lat"], rest["lng"])
 
-        # Calibrated rating tie-breaker (0.005 max so it never swamps relevance)
-        combined_score = rel + 0.005 * (float(row["restaurant_rating"]) / 5.0)
+        matching: list[dict[str, Any]] = []
+        best_score = -1.0
 
-        rid = row["restaurant_id"]
-        dish_payload = {
-            "dish_id": row["dish_id"],
-            "name": row["dish_name"],
-            "veg_type": row["veg_type"],
-            "jain_friendly": bool(row["jain_friendly"]),
-            "spice_level": int(row["spice_level"]),
-            "allergens": list(row["allergens"] or ()),
-            "price_rupees": int(row["price_rupees"]),
-            "prep_minutes": int(row["prep_minutes"]),
-            "eta_minutes": eta,
-            "rating": round(float(row["dish_rating"]), 1),
-            "_score": combined_score,
-        }
-
-        if rid not in grouped:
-            travel_min = compute_travel_minutes(
-                user.lat, user.lng, float(row["lat"]), float(row["lng"])
+        for d in dishes_by_rest.get(rid, ()):
+            if not is_diet_allowed(strictest_diet, d["veg_type"], d["jain_friendly"]):
+                continue
+            if max_price is not None and d["price_rupees"] > int(max_price):
+                continue
+            if min_spice_level is not None and d["spice_level"] < int(min_spice_level):
+                continue
+            if max_spice_level is not None and d["spice_level"] > int(max_spice_level):
+                continue
+            # Dual-scan allergen defense in Python (catches name-only allergens & egg veg_type)
+            conflicts = find_conflicting_allergens(
+                user_allergens=user.allergens,
+                dish_name=d["name"],
+                dish_allergens=d["allergens"],
+                dish_veg_type=d["veg_type"],
             )
+            if conflicts:
+                continue
+
+            eta = d["prep_minutes"] + travel_min
+            if max_eta_minutes is not None and eta > max_eta_minutes:
+                continue
+
+            rel = 0.0
+            if phrase_low:
+                if rest_name_match:
+                    rel += 1.5
+                elif phrase_low in d["_name_low"]:
+                    rel += 1.2
+            if kw_tokens:
+                haystack = f"{rest['_haystack']} {d['_name_low']}"
+                hits = sum(1 for tok in kw_tokens if tok in haystack)
+                rel += 0.25 * (hits / len(kw_tokens)) + (0.6 if hits == len(kw_tokens) else 0.0)
+
+            combined_score = rel + 0.005 * (rest["rating"] / 5.0)
+            best_score = max(best_score, combined_score)
+            matching.append(
+                {
+                    "dish_id": d["id"],
+                    "name": d["name"],
+                    "veg_type": d["veg_type"],
+                    "jain_friendly": d["jain_friendly"],
+                    "spice_level": d["spice_level"],
+                    "allergens": d["allergens"],
+                    "price_rupees": d["price_rupees"],
+                    "prep_minutes": d["prep_minutes"],
+                    "eta_minutes": eta,
+                    "rating": round(d["rating"], 1),
+                    "_score": combined_score,
+                }
+            )
+
+        if matching:
+            matching.sort(key=lambda item: (-item["_score"], -item["rating"], item["price_rupees"]))
+            min_eta = min(item["eta_minutes"] for item in matching)
             grouped[rid] = {
                 "restaurant_id": rid,
-                "name": row["restaurant_name"],
-                "city": row["city"],
-                "cuisine": row["cuisine"],
-                "rating": round(float(row["restaurant_rating"]), 1),
-                "open_hours": row["open_hours"],
-                "is_open": bool(row["is_open"]),
-                "price_band": int(row["price_band"]),
+                "name": rest["name"],
+                "city": rest["city"],
+                "cuisine": rest["cuisine"],
+                "rating": round(rest["rating"], 1),
+                "open_hours": rest["open_hours"],
+                "is_open": rest["is_open"],
+                "price_band": rest["price_band"],
                 "travel_minutes": travel_min,
-                "min_eta_minutes": eta,
-                "matching_dishes": [dish_payload],
-                "_best_score": combined_score,
+                "min_eta_minutes": min_eta,
+                "matching_dishes": [
+                    {k: v for k, v in item.items() if k != "_score"} for item in matching[:5]
+                ],
+                "_best_score": best_score,
             }
-        else:
-            entry = grouped[rid]
-            entry["min_eta_minutes"] = min(entry["min_eta_minutes"], eta)
-            entry["_best_score"] = max(entry["_best_score"], combined_score)
-            entry["matching_dishes"].append(dish_payload)
 
     # If keywords were provided, drop zero-relevance matches when any keyword match exists
     candidates = list(grouped.values())
@@ -252,10 +274,6 @@ async def search_restaurants_and_dishes(
 
     for entry in trimmed:
         entry.pop("_best_score", None)
-        entry["matching_dishes"].sort(key=lambda d: (-d["_score"], d["price_rupees"]))
-        entry["matching_dishes"] = [
-            {k: v for k, v in d.items() if k != "_score"} for d in entry["matching_dishes"][:5]
-        ]
 
     return {
         "city": target_city,
@@ -273,42 +291,26 @@ async def get_restaurant_menu(
     only_safe: bool = False,
 ) -> dict[str, Any] | None:
     """Return restaurant details (minus untrusted raw description) and annotated dishes."""
-    async with user_transaction(user.user_id) as conn:
-        rest = await conn.fetchrow(
-            """
-            SELECT id, name, city, cuisine, lat, lng, rating, open_hours, is_open, price_band
-            FROM restaurants
-            WHERE id = $1
-            """,
-            restaurant_id.strip(),
-        )
-        if rest is None:
-            return None
-        dish_rows = await conn.fetch(
-            """
-            SELECT id, name, veg_type, jain_friendly, spice_level,
-                   allergens, price_rupees, prep_minutes, rating
-            FROM dishes
-            WHERE restaurant_id = $1
-            ORDER BY rating DESC, price_rupees ASC
-            """,
-            rest["id"],
-        )
+    rest_map, dishes_by_rest = await _get_catalog_snapshot()
+    rid = restaurant_id.strip()
+    rest = rest_map.get(rid)
+    if rest is None:
+        return None
 
-    travel_min = compute_travel_minutes(user.lat, user.lng, float(rest["lat"]), float(rest["lng"]))
+    travel_min = compute_travel_minutes(user.lat, user.lng, rest["lat"], rest["lng"])
     dishes: list[dict[str, Any]] = []
-    for d in dish_rows:
+    for d in dishes_by_rest.get(rid, ()):
         violation = check_dish_safety(
             user_diet=user.diet,
             user_allergens=user.allergens,
             dish_id=d["id"],
             dish_name=d["name"],
             dish_veg_type=d["veg_type"],
-            dish_jain_friendly=bool(d["jain_friendly"]),
-            dish_allergens=list(d["allergens"] or ()),
+            dish_jain_friendly=d["jain_friendly"],
+            dish_allergens=d["allergens"],
             restaurant_id=rest["id"],
             restaurant_name=rest["name"],
-            restaurant_is_open=bool(rest["is_open"]),
+            restaurant_is_open=rest["is_open"],
         )
         if only_safe and violation is not None:
             continue
@@ -317,13 +319,13 @@ async def get_restaurant_menu(
                 "dish_id": d["id"],
                 "name": d["name"],
                 "veg_type": d["veg_type"],
-                "jain_friendly": bool(d["jain_friendly"]),
-                "spice_level": int(d["spice_level"]),
-                "allergens": list(d["allergens"] or ()),
-                "price_rupees": int(d["price_rupees"]),
-                "prep_minutes": int(d["prep_minutes"]),
-                "eta_minutes": int(d["prep_minutes"]) + travel_min,
-                "rating": round(float(d["rating"]), 1),
+                "jain_friendly": d["jain_friendly"],
+                "spice_level": d["spice_level"],
+                "allergens": d["allergens"],
+                "price_rupees": d["price_rupees"],
+                "prep_minutes": d["prep_minutes"],
+                "eta_minutes": d["prep_minutes"] + travel_min,
+                "rating": round(d["rating"], 1),
                 "safe_for_user": violation is None,
                 "blocked_reason": violation.message if violation else None,
             }
@@ -334,10 +336,10 @@ async def get_restaurant_menu(
         "name": rest["name"],
         "city": rest["city"],
         "cuisine": rest["cuisine"],
-        "rating": round(float(rest["rating"]), 1),
+        "rating": round(rest["rating"], 1),
         "open_hours": rest["open_hours"],
-        "is_open": bool(rest["is_open"]),
-        "price_band": int(rest["price_band"]),
+        "is_open": rest["is_open"],
+        "price_band": rest["price_band"],
         "travel_minutes": travel_min,
         "dish_count": len(dishes),
         "dishes": dishes,

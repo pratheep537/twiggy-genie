@@ -346,7 +346,7 @@ SECURITY DEFINER
 SET search_path = public
 AS $$
 BEGIN
-    IF NOT EXISTS (SELECT 1 FROM users WHERE id = p_admin_id AND role = 'admin') THEN
+    IF NOT EXISTS (SELECT 1 FROM users AS adm WHERE adm.id = p_admin_id AND adm.role = 'admin') THEN
         RAISE EXCEPTION 'admin_required';
     END IF;
 
@@ -392,7 +392,7 @@ SECURITY DEFINER
 SET search_path = public
 AS $$
 BEGIN
-    IF NOT EXISTS (SELECT 1 FROM users WHERE id = p_admin_id AND role = 'admin') THEN
+    IF NOT EXISTS (SELECT 1 FROM users AS adm WHERE adm.id = p_admin_id AND adm.role = 'admin') THEN
         RAISE EXCEPTION 'admin_required';
     END IF;
 
@@ -432,7 +432,7 @@ SECURITY DEFINER
 SET search_path = public
 AS $$
 BEGIN
-    IF NOT EXISTS (SELECT 1 FROM users WHERE id = p_admin_id AND role = 'admin') THEN
+    IF NOT EXISTS (SELECT 1 FROM users AS adm WHERE adm.id = p_admin_id AND adm.role = 'admin') THEN
         RAISE EXCEPTION 'admin_required';
     END IF;
 
@@ -474,7 +474,7 @@ SECURITY DEFINER
 SET search_path = public
 AS $$
 BEGIN
-    IF NOT EXISTS (SELECT 1 FROM users WHERE id = p_admin_id AND role = 'admin') THEN
+    IF NOT EXISTS (SELECT 1 FROM users AS adm WHERE adm.id = p_admin_id AND adm.role = 'admin') THEN
         RAISE EXCEPTION 'admin_required';
     END IF;
 
@@ -523,7 +523,7 @@ SECURITY DEFINER
 SET search_path = public
 AS $$
 BEGIN
-    IF NOT EXISTS (SELECT 1 FROM users WHERE id = p_admin_id AND role = 'admin') THEN
+    IF NOT EXISTS (SELECT 1 FROM users AS adm WHERE adm.id = p_admin_id AND adm.role = 'admin') THEN
         RAISE EXCEPTION 'admin_required';
     END IF;
 

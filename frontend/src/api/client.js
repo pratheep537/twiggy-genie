@@ -6,6 +6,26 @@ const LEGACY_STORAGE_KEY = 'twiggy_genie_session_v1'
 let sessionCache = loadStoredSession()
 let authExpiredHandler = null
 
+const GET_CACHE_TTL_MS = 60_000
+const getCache = new Map()
+
+function clearGetCache() {
+  getCache.clear()
+}
+
+async function cachedApiGet(path) {
+  const token = getStoredToken()
+  const key = `${token || 'anon'}::${path}`
+  const hit = getCache.get(key)
+  if (hit && hit.expiresAt > Date.now()) {
+    return hit.data
+  }
+  const data = await apiFetch(path)
+  if (getCache.size > 100) getCache.clear()
+  getCache.set(key, { data, expiresAt: Date.now() + GET_CACHE_TTL_MS })
+  return data
+}
+
 export class ApiError extends Error {
   constructor(message, { status = 500, code = 'API_ERROR', detail = null } = {}) {
     super(message)
@@ -65,6 +85,7 @@ function saveStoredSession(session) {
 
 export function clearStoredSession() {
   sessionCache = null
+  clearGetCache()
   try {
     localStorage.removeItem(STORAGE_KEY)
     localStorage.removeItem(LEGACY_STORAGE_KEY)
@@ -272,6 +293,7 @@ export async function updateCustomerProfile(profile) {
     }),
   })
   if (sessionCache) {
+    clearGetCache()
     const nextSession = {
       ...sessionCache,
       profile: profileFromUser(updated, sessionCache.profile),
@@ -361,11 +383,11 @@ export async function searchRestaurants(params = {}) {
   if (params.include_closed) qs.set('include_closed', 'true')
   qs.set('limit', String(params.limit || 12))
 
-  return apiFetch(`/api/restaurants?${qs.toString()}`)
+  return cachedApiGet(`/api/restaurants?${qs.toString()}`)
 }
 
 export async function getRestaurantMenu(restaurantId) {
-  return apiFetch(`/api/restaurants/${encodeURIComponent(restaurantId)}/menu`)
+  return cachedApiGet(`/api/restaurants/${encodeURIComponent(restaurantId)}/menu`)
 }
 
 export async function getCart() {

@@ -16,8 +16,8 @@ import {
 import {
   ALLERGENS,
   CITIES,
+  DEFAULT_PROFILE,
   DIETS,
-  PROFILE_PRESETS,
   allergenLabel,
 } from '../constants'
 import { authClient, isNeonAuthConfigured } from '../lib/neonAuth'
@@ -64,7 +64,6 @@ export default function AuthScreen({ onAuthenticated }) {
   const [allergens, setAllergens] = useState(['peanut'])
   const [address, setAddress] = useState('Indiranagar 100ft Rd, Bengaluru')
 
-  const [selectedPreset, setSelectedPreset] = useState(PROFILE_PRESETS[0].id)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
 
@@ -136,16 +135,14 @@ export default function AuthScreen({ onAuthenticated }) {
     }
   }
 
-  const handleGuestDemo = async () => {
-    const preset =
-      PROFILE_PRESETS.find((p) => p.id === selectedPreset) || PROFILE_PRESETS[0]
+  const handleSkipForNow = async () => {
     setError('')
     setBusy(true)
     try {
-      const session = await createProfileSession(preset)
+      const session = await createProfileSession(DEFAULT_PROFILE)
       onAuthenticated?.(session)
     } catch (err) {
-      setError(err.message || 'Could not start guest demo session.')
+      setError(err.message || 'Could not continue right now.')
     } finally {
       setBusy(false)
     }
@@ -153,7 +150,7 @@ export default function AuthScreen({ onAuthenticated }) {
 
   return (
     <div
-      className={`min-h-dvh flex flex-col lg:flex-row transition-colors duration-300 ${
+      className={`min-h-dvh lg:h-dvh lg:overflow-hidden flex flex-col lg:flex-row transition-colors duration-200 ${
         isAdmin ? 'bg-slate-950 text-slate-100' : 'bg-[#F5F6F8] text-[#1F242D]'
       }`}
     >
@@ -179,7 +176,10 @@ export default function AuthScreen({ onAuthenticated }) {
         />
 
         <div className="relative flex items-center gap-3">
-          <TwiggyLogo className="w-11 h-11 rounded-2xl shadow-lg" />
+          <TwiggyLogo
+            className="w-11 h-11 drop-shadow-md"
+            variant={isAdmin ? 'default' : 'inverted'}
+          />
           <div className="leading-none">
             <div className="font-display text-2xl font-extrabold tracking-tight">twiggy</div>
             <div
@@ -252,8 +252,8 @@ export default function AuthScreen({ onAuthenticated }) {
         <div className="relative h-2" aria-hidden="true" />
       </div>
 
-      {/* Right Portal Card */}
-      <div className="flex-1 flex items-center justify-center p-5 sm:p-10">
+      {/* Right Portal Card — fixed top alignment so switching tabs never shifts the page */}
+      <div className="flex-1 lg:h-dvh lg:overflow-y-auto flex items-start justify-center p-5 sm:p-10 lg:pt-12">
         <div
           className={`w-full max-w-[460px] rounded-3xl p-6 sm:p-8 shadow-xl border space-y-6 ${
             isAdmin
@@ -317,19 +317,6 @@ export default function AuthScreen({ onAuthenticated }) {
                   : 'Sign in to access your saved allergies, cart, and order history.'}
             </p>
           </div>
-
-          {error && (
-            <div
-              className={`rounded-xl p-3 text-xs flex items-start gap-2 border ${
-                isAdmin
-                  ? 'bg-red-950/60 border-red-800 text-red-200'
-                  : 'bg-red-50 border-red-200 text-red-800'
-              }`}
-            >
-              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-              <span>{error}</span>
-            </div>
-          )}
 
           {!isAdmin && isNeonAuthConfigured && (
             <div className="space-y-4">
@@ -488,8 +475,8 @@ export default function AuthScreen({ onAuthenticated }) {
           </form>
 
           {!isAdmin && (
-            <>
-              <div className="text-center text-xs text-slate-500">
+            <div className="flex items-center justify-between gap-3 pt-1 text-xs text-slate-500">
+              <span>
                 {customerMode === 'signup' ? (
                   <>
                     Already have an account?{' '}
@@ -506,7 +493,7 @@ export default function AuthScreen({ onAuthenticated }) {
                   </>
                 ) : (
                   <>
-                    New to Twiggy Genie?{' '}
+                    New here?{' '}
                     <button
                       type="button"
                       onClick={() => {
@@ -519,52 +506,30 @@ export default function AuthScreen({ onAuthenticated }) {
                     </button>
                   </>
                 )}
-              </div>
+              </span>
 
-              <div className="relative">
-                <div className="absolute inset-0 flex items-center">
-                  <div className="w-full border-t border-slate-200" />
-                </div>
-                <div className="relative flex justify-center text-[10px] font-bold uppercase tracking-wider">
-                  <span className="bg-white px-2.5 text-slate-400">or try instantly</span>
-                </div>
-              </div>
-
-              <div className="space-y-2.5">
-                <select
-                  aria-label="Choose guest demo profile preset"
-                  value={selectedPreset}
-                  onChange={(e) => setSelectedPreset(e.target.value)}
-                  className="w-full h-10 rounded-xl border border-slate-200 bg-[#F5F6F8] px-3 text-xs font-semibold text-slate-700 focus:bg-white focus:border-[#FC8019] focus:outline-none"
-                >
-                  {PROFILE_PRESETS.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.name} — {p.city} ({p.diet})
-                    </option>
-                  ))}
-                </select>
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={handleGuestDemo}
-                  className="w-full h-11 rounded-xl bg-emerald-50 text-[#0F8A65] border border-emerald-200 hover:bg-emerald-100 font-bold text-xs inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60"
-                >
-                  <Sparkles className="w-4 h-4" />
-                  Try Guest Demo (No Signup)
-                </button>
-              </div>
-            </>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={handleSkipForNow}
+                className="font-bold text-slate-600 hover:text-slate-900 underline-offset-2 hover:underline cursor-pointer disabled:opacity-50 shrink-0"
+              >
+                Skip for now →
+              </button>
+            </div>
           )}
 
-          {isAdmin && (
-            <div className="rounded-xl bg-slate-950 border border-slate-800 p-3.5 text-[11px] text-slate-400 space-y-1">
-              <p className="font-bold text-slate-200">Public admin signup is disabled</p>
-              <p>
-                Provision admins locally via:{' '}
-                <code className="font-mono text-[#FC8019]">
-                  uv run python -m scripts.create_admin --email ... --password ...
-                </code>
-              </p>
+          {error && (
+            <div
+              role="alert"
+              className={`rounded-xl p-3 text-xs flex items-start gap-2 border ${
+                isAdmin
+                  ? 'bg-red-950/60 border-red-800 text-red-200'
+                  : 'bg-red-50 border-red-200 text-red-800'
+              }`}
+            >
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>{error}</span>
             </div>
           )}
         </div>

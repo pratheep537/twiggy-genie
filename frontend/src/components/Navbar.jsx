@@ -46,7 +46,7 @@ export default function Navbar({
 
   return (
     <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-slate-200/80 shadow-[0_2px_12px_rgba(15,23,42,0.04)]">
-      <div className="max-w-[1440px] mx-auto px-4 sm:px-6">
+      <div className="w-full px-4 sm:px-6 lg:px-8">
         <div className="h-16 sm:h-[72px] flex items-center justify-between gap-3">
           {/* Brand + Profile Pill */}
           <div className="flex items-center gap-2.5 sm:gap-4 min-w-0">
@@ -56,7 +56,7 @@ export default function Navbar({
               className="flex items-center gap-2 shrink-0 group cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#FC8019] rounded-xl"
               aria-label="Twiggy Genie Home"
             >
-              <TwiggyLogo className="w-9 h-9 sm:w-10 sm:h-10 shadow-orange-200 group-hover:scale-105 transition-transform" />
+              <TwiggyLogo className="w-9 h-9 sm:w-10 sm:h-10 drop-shadow-xs" />
               <span className="flex flex-col leading-none text-left">
                 <span className="font-display text-lg sm:text-[21px] font-extrabold tracking-tight text-slate-900">
                   twiggy
@@ -173,7 +173,7 @@ export default function Navbar({
               title={
                 user?.email
                   ? `Sign out (${user.email})`
-                  : 'Exit guest demo / Switch to login'
+                  : 'Sign in or create account'
               }
               aria-label={user?.email ? `Sign out ${user.email}` : 'Sign in or switch account'}
             >

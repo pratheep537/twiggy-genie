@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import secrets
+import time
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -26,6 +27,14 @@ from app.guardrails import (
 )
 
 TOKEN_TTL_DAYS = 30
+TOKEN_CACHE_TTL_SECONDS = 60.0
+_token_cache: dict[str, tuple[float, AuthContext]] = {}
+
+
+def _invalidate_user_token_cache(user_id: UUID) -> None:
+    stale = [k for k, (_, ctx) in _token_cache.items() if ctx.user_id == user_id]
+    for k in stale:
+        _token_cache.pop(k, None)
 
 
 @dataclass(frozen=True)
@@ -298,6 +307,7 @@ async def revoke_bearer_token(raw_token: str) -> None:
     if not raw_token or not raw_token.strip():
         return
     token_digest = hash_token(raw_token.strip())
+    _token_cache.pop(token_digest, None)
     pool = get_pool()
     async with pool.acquire() as conn:
         await conn.execute("SELECT auth_revoke_token($1)", token_digest)
@@ -307,12 +317,17 @@ async def resolve_bearer_token(raw_token: str) -> AuthContext | None:
     if not raw_token or not raw_token.strip():
         return None
     token_digest = hash_token(raw_token.strip())
+    now_mono = time.monotonic()
+    cached = _token_cache.get(token_digest)
+    if cached is not None and cached[0] > now_mono:
+        return cached[1]
     pool = get_pool()
     async with pool.acquire() as conn:
         row = await conn.fetchrow("SELECT * FROM auth_resolve_token($1)", token_digest)
     if row is None:
+        _token_cache.pop(token_digest, None)
         return None
-    return AuthContext(
+    ctx = AuthContext(
         user_id=row["user_id"],
         city=row["city"],
         lat=float(row["lat"]),
@@ -324,6 +339,10 @@ async def resolve_bearer_token(raw_token: str) -> AuthContext | None:
         role=str(row["role"] or "customer"),
         email=row["email"],
     )
+    if len(_token_cache) > 512:
+        _token_cache.clear()
+    _token_cache[token_digest] = (now_mono + TOKEN_CACHE_TTL_SECONDS, ctx)
+    return ctx
 
 
 def extract_bearer_token(authorization: str | None) -> str | None:
@@ -452,6 +471,7 @@ async def update_user_profile(
             new_allergens,
             new_budget,
         )
+    _invalidate_user_token_cache(user_id)
     return {
         "user_id": str(row["id"]),
         "email": row["email"],
