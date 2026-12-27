@@ -16,6 +16,7 @@ dependencies = [
     "psycopg[binary,pool]>=3.2.0",
     "bcrypt>=4.2.0",
     "pyjwt[crypto]>=2.10.0",
+    "python-multipart>=0.0.37",
 ]
 
 [project.optional-dependencies]

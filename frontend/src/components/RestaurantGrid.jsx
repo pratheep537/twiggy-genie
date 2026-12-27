@@ -14,6 +14,7 @@ import {
   allergenLabel,
   dietLabel,
   formatRupees,
+  getIstMealWindow,
   getRestaurantImage,
   priceBandLabel,
 } from '../constants'
@@ -52,8 +53,10 @@ export default function RestaurantGrid({
   onSelectRestaurant,
   onOpenGenie,
   onOpenProfile,
+  onQuickSearch,
   onRetry,
 }) {
+  const mealWindow = getIstMealWindow()
   const hasAnyFilter = Boolean(
     searchQuery?.trim() ||
       filters.cuisine ||
@@ -216,6 +219,23 @@ export default function RestaurantGrid({
 
       {/* Quick Filter Chips */}
       <section className="space-y-4">
+        {/* IST Time-of-Day Smart Suggestions */}
+        <div className="flex flex-wrap items-center gap-2 rounded-2xl bg-orange-50/70 border border-orange-200/70 px-3.5 py-2.5 text-xs">
+          <span className="font-bold text-slate-800">
+            {mealWindow.emoji} {mealWindow.label} in {profile.city} · Quick picks:
+          </span>
+          {mealWindow.picks.map((pick) => (
+            <button
+              key={pick}
+              type="button"
+              onClick={() => onQuickSearch?.(pick)}
+              className="px-2.5 py-1 rounded-full bg-white border border-orange-200 text-[#C2410C] font-semibold hover:bg-orange-100 transition-colors cursor-pointer"
+            >
+              {pick}
+            </button>
+          ))}
+        </div>
+
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2">
             {QUICK_FILTER_CHIPS.map((chip) => {

@@ -415,6 +415,10 @@ export default function App() {
             onSelectRestaurant={(rest) => setSelectedRestaurant(rest)}
             onOpenGenie={() => setGenieOpen(true)}
             onOpenProfile={() => setProfileOpen(true)}
+            onQuickSearch={(term) => {
+              setSearchQuery(term)
+              setDebouncedQuery(term)
+            }}
             onRetry={() => {
               setLoadingRestaurants(true)
               triggerDiscoveryReload()
