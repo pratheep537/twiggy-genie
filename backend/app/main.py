@@ -120,6 +120,23 @@ def create_app() -> FastAPI:
         app.mount("/static", StaticFiles(directory=str(FRONTEND_DIR)), name="static")
 
     # Mount at "/" LAST so MCP's internal "/mcp" route serves at exactly "/mcp" (not "/mcp/mcp")
+    _dist_root = Path(__file__).resolve().parents[2] / "frontend" / "dist"
+    _images_dir = _dist_root / "images"
+    if not _images_dir.exists():
+        _images_dir = _dist_root.parent / "public" / "images"
+    if _images_dir.exists():
+        app.mount("/images", StaticFiles(directory=str(_images_dir)), name="images")
+
+    @app.get("/twiggy-logo.svg", include_in_schema=False)
+    async def serve_brand_logo() -> Any:
+        for candidate in (
+            _dist_root / "twiggy-logo.svg",
+            _dist_root.parent / "public" / "twiggy-logo.svg",
+        ):
+            if candidate.exists():
+                return FileResponse(candidate, media_type="image/svg+xml")
+        return JSONResponse(status_code=404, content={"detail": "Logo not found"})
+
     app.mount("/", mcp_http_app)
     return app
 

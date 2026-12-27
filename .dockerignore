@@ -1,0 +1,15 @@
+.git
+.github
+.venv
+.neon
+.pytest_cache
+.ruff_cache
+__pycache__
+*.pyc
+.env
+.env.*
+!.env.example
+frontend/node_modules
+frontend/dist
+frontend/.env*
+evals/last_report.json
