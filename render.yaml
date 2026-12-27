@@ -1,0 +1,24 @@
+services:
+  - type: web
+    name: twiggy-genie
+    runtime: docker
+    region: singapore
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: LLM_PROVIDER
+        value: gemini
+      - key: LLM_MODEL
+        value: gemini-3.5-flash-lite
+      - key: DATABASE_APP_URL
+        sync: false
+      - key: LLM_API_KEY
+        sync: false
+      - key: NEON_AUTH_BASE_URL
+        sync: false
+      - key: NEON_AUTH_JWKS_URL
+        sync: false
+      - key: VITE_NEON_AUTH_URL
+        sync: false
