@@ -521,16 +521,22 @@ export default function GenieDrawer({
     setMediaBusy('vision')
     try {
       const { blob, dataUrl } = await compressImageToJpeg(file, 1024, 0.82)
-      setPhotoPreview(dataUrl)
       const res = await extractOrderFromImage(blob, profile?.city)
-      if (res?.extracted_prompt) {
-        sendMessage(res.extracted_prompt)
+      if (!res?.is_food_or_order || !String(res.extracted_prompt || '').trim()) {
+        const msg =
+          res?.rejection_reason ||
+          "I couldn't spot any food, restaurant menu, or order note in that photo. Try snapping a dish, menu page, or handwritten order list!"
+        setMediaError(msg)
+        setPhotoPreview(null)
+        return
       }
+      setPhotoPreview(dataUrl)
+      sendMessage(res.extracted_prompt)
+      setTimeout(() => setPhotoPreview(null), 5000)
     } catch (err) {
       setMediaError(err.message || 'Could not analyze image.')
     } finally {
       setMediaBusy('')
-      setTimeout(() => setPhotoPreview(null), 5000)
     }
   }
 

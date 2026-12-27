@@ -110,4 +110,11 @@ async def extract_vision_endpoint(
             detail=str(exc),
         ) from exc
 
-    return {**result, "provider": "gemini"}
+    return {
+        "is_food_or_order": bool(result.get("is_food_or_order")),
+        "extracted_prompt": str(result.get("extracted_prompt") or ""),
+        "detected_items": list(result.get("detected_items") or []),
+        "summary": str(result.get("summary") or ""),
+        "rejection_reason": result.get("rejection_reason"),
+        "provider": "gemini",
+    }
