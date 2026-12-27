@@ -122,19 +122,21 @@ Because `is_local = true`, tenant context stays strictly transaction-local (safe
 
 ### Schema Summary
 
-| Table / View | Security Boundary | Key Columns & Purpose |
+| Table / View | Keys & Security Boundary | Key Columns & Purpose |
 | --- | --- | --- |
-| `users` | `FORCE RLS` | `id`, `email`, `password_hash`, `role` (`customer`/`admin`), `city`, `lat`, `lng`, `diet`, `allergens[]`, `budget_rupees`, `address`, `is_eval` |
-| `auth_tokens` | `SECURITY DEFINER` only | `token_hash` (SHA-256), `user_id`, `expires_at`, `revoked_at` |
-| `restaurants` | Public read / Admin toggle | `id`, `name`, `city`, `cuisine`, `rating`, `lat`, `lng`, `open_hours`, `is_open`, `price_band`, `injection_flagged`, `description_raw` (excluded from FTS & APIs) |
-| `dishes` | Public read | `id`, `restaurant_id`, `name`, `veg_type`, `jain_friendly`, `spice_level`, `allergens[]`, `price_rupees`, `prep_minutes`, `rating` |
-| `carts` & `cart_items` | `FORCE RLS` | Row-locked (`SELECT ... FOR UPDATE`) single-restaurant active cart |
-| `order_previews` | `FORCE RLS` | `confirmation_id`, SHA-256 `cart_hash`, `total_rupees`, `requires_high_value_confirm`, `expires_at` (10m TTL), `used_at` |
-| `orders` & `order_items` | `FORCE RLS` | Immutable placed orders, timestamps (`placed_at`, `cancelled_at`), restaurant coords snapshot for deterministic lifecycle & live map |
-| `guardrail_audit_log` | `FORCE RLS` (Admin via RPC) | Structured log of every diet, allergen, closed-kitchen, multi-restaurant, confirmation, and high-value block |
-| `group_sessions` | `SECURITY DEFINER` RPCs | `code` (`TWG-XXXX`), `host_user_id`, `city`, `restaurant_id`, `title`, `status`, `expires_at` (6h TTL) |
-| `group_session_items` | `SECURITY DEFINER` RPCs | `code`, `member_user_id`, `guest_name`, `guest_diet`, `guest_allergens[]`, `dish_id`, `quantity` |
-| `v_agent_user_profile` | `security_invoker = true` | PII-masked view for Genie (`id`, `city`, `lat`, `lng`, `diet`, `allergens`, `budget_rupees` — never `email`/`address`/`password_hash`) |
+| `users` | **PK:** `id UUID` · `FORCE RLS` (`id = app.current_user_id`) | `email`, `password_hash`, `role` (`customer`/`admin`), `city`, `lat`, `lng`, `diet`, `allergens[]`, `budget_rupees`, `address`, `is_eval` |
+| `auth_tokens` | **PK:** `token_hash TEXT` · **FK:** `user_id → users(id)` · `SECURITY DEFINER` only | SHA-256 token hash only (never plaintext), `expires_at`, `revoked_at` |
+| `restaurants` | **PK:** `id TEXT` · Public read / Admin RPC toggle | `name`, `city`, `cuisine`, `rating`, `lat`, `lng`, `open_hours`, `is_open`, `price_band`, `injection_flagged`, `description_raw` (excluded from FTS & APIs) |
+| `dishes` | **PK:** `id TEXT` · **FK:** `restaurant_id → restaurants(id)` · Public read | `name`, `veg_type`, `jain_friendly`, `spice_level`, `allergens[]`, `price_rupees`, `prep_minutes`, `rating` |
+| `carts` | **PK:** `user_id UUID` · **FK:** `user_id → users(id)`, `restaurant_id → restaurants(id)` · `FORCE RLS` | Row-locked (`SELECT ... FOR UPDATE`) single-restaurant active cart |
+| `cart_items` | **PK:** `(user_id, dish_id)` · **FK:** `user_id → carts(user_id)`, `dish_id → dishes(id)` · `FORCE RLS` | `quantity` (`CHECK > 0`), cleared atomically on `place_order` |
+| `order_previews` | **PK:** `confirmation_id UUID` · **FK:** `user_id → users(id)`, `restaurant_id → restaurants(id)` · `FORCE RLS` | SHA-256 `cart_hash`, `total_rupees`, `requires_high_value_confirm`, `expires_at` (10m TTL), `used_at` |
+| `orders` | **PK:** `id UUID` · **FK:** `user_id → users(id)`, `restaurant_id → restaurants(id)`, `confirmation_id → order_previews` · `FORCE RLS` | Immutable placed orders, `placed_at`, `cancelled_at`, `total_rupees`, `eta_minutes`, `delivery_address` |
+| `order_items` | **PK:** `(order_id, dish_id)` · **FK:** `order_id → orders(id)`, `user_id → users(id)`, `dish_id → dishes(id)` · `FORCE RLS` | Snapshot of `dish_name_snapshot`, `unit_price_rupees`, `quantity` |
+| `guardrail_audit_log` | **PK:** `id BIGSERIAL` · **FK:** `user_id → users(id)` · `FORCE RLS` (Admin via RPC) | `tool_name`, `rule_triggered`, `detail JSONB`, `created_at` |
+| `group_sessions` | **PK:** `code TEXT` (`TWG-XXXX`) · **FK:** `host_user_id → users(id)`, `restaurant_id → restaurants(id)` · `SECURITY DEFINER` RPCs | `city`, `title`, `status` (`OPEN`/`LOCKED`/`CHECKED_OUT`), `expires_at` (6h TTL) |
+| `group_session_items` | **PK:** `id BIGSERIAL` · **FK:** `code → group_sessions(code)`, `member_user_id → users(id)`, `dish_id → dishes(id)` · `SECURITY DEFINER` RPCs | `guest_name`, `guest_diet`, `guest_allergens[]`, `quantity` |
+| `v_agent_user_profile` | View (`security_invoker = true`) | PII-masked view for Genie (`id`, `city`, `lat`, `lng`, `diet`, `allergens`, `budget_rupees` — never `email`/`address`/`password_hash`) |
 
 ### Narrow `SECURITY DEFINER` Functions
 - **Auth (`auth_*`):** `auth_create_user_with_token`, `auth_resolve_token`, `auth_lookup_login`, `auth_issue_token`, `auth_revoke_token`.
@@ -204,6 +206,32 @@ During multi-turn conversations, slicing mid-tool-loop (`messages[-24:]`) previo
 
 ## 7. Neuro-Symbolic Multi-Guest CSP Solver & Live Group Rooms
 
+```mermaid
+sequenceDiagram
+    actor Host
+    actor Friend
+    participant FE as GroupOrderModal.jsx
+    participant API as /api/group-solver & /api/groups
+    participant Solver as group_solver.py (120s Snapshot)
+    participant DB as Neon (group_* SECURITY DEFINER)
+
+    Host->>FE: Enter guests (Jain, Peanut-free, Dairy-free) + ₹900
+    FE->>API: POST /api/group-solver/solve
+    API->>Solver: Check all open city kitchens (<10ms)
+    Solver-->>FE: Best Rated / Fastest / Lowest Cost + elimination funnel
+    Host->>FE: Launch Live Shareable Link
+    FE->>API: POST /api/groups (seed verified items)
+    API->>DB: group_create_session() + group_add_item()
+    API-->>FE: code = TWG-XXXX (/#group/TWG-XXXX)
+    Friend->>FE: Opens /#group/TWG-XXXX (auto-guest Bearer)
+    FE->>API: GET /api/groups/TWG-XXXX/stream (SSE + 15s keepalive)
+    Friend->>API: POST /api/groups/TWG-XXXX/items (own diet/allergens)
+    API->>API: assert_dish_safe(guest_diet, guest_allergens)
+    API-->>FE: Live SSE broadcast to Host & Friend
+    Host->>API: POST /api/groups/TWG-XXXX/checkout-to-cart (host-only)
+    API-->>FE: Standard preview_order (confirmation_id + cart_hash + Safety Proof)
+```
+
 - **Solver (`backend/app/group_solver.py`):** Runs purely over the 120s in-memory catalog snapshot (`< 10 ms`, zero extra DB queries). For each open restaurant in the city, pre-filters dishes per guest via `check_dish_safety` (+ optional `max_spice`/`preference`), eliminates closed/unsafe/over-budget/over-ETA kitchens, and computes up to 3 Pareto-optimal single-restaurant plans (**`Best Rated`**, **`Fastest`**, **`Lowest Cost`**) via marginal-ratio budget downgrades. Exposed via `POST /api/group-solver/solve` and MCP tool `solve_group_order`.
 - **Live Rooms (`/#group/<code>`):** Auto-bootstraps guest sessions for invited friends, validates each guest's dish against their declared `{ guest_diet, guest_allergens }`, streams updates over Bearer SSE (`GET /api/groups/{code}/stream` with 15s keepalive heartbeats), and lets only the **host** call `POST /api/groups/{code}/checkout-to-cart` — which still funnels through standard `add_to_cart` + `preview_order` (`confirmation_id`, `cart_hash`, `safety_proof`, `>₹2,000` gate).
 
@@ -243,7 +271,7 @@ Both `InlineOrderCard.jsx` (inside Genie chat) and `OrderTracker.jsx` (full moda
 | **`confirmation_id` + `cart_hash` in code** | One extra round-trip (`preview` → next-turn confirm) | Prevents accidental or prompt-injected orders; blocks same-turn `place_order` even if the LLM ignores system instructions. |
 | **Ask vs Act policy** | Slightly conservative on vague inputs | Vague prompts (`"something nice"`) or empty-cart follow-ups (`"make it two"`) trigger 1 clarifying question without mutating state. Concrete requests search → add safe items → preview → wait for confirmation. |
 | **120s in-memory catalog snapshot** | Up to 120s staleness on raw SQL edits | Admin `is_open` toggles invalidate immediately; speeds up discovery **568×** (`13.6s → 24ms`) and menus **1,913×** (`11.5s → 6ms`) and powers the `<10ms` CSP solver. |
-| **Gemini cloud Voice/Vision (no local Whisper)** | Uses Gemini API quota per clip/photo | Zero PyTorch/FFmpeg RAM bloat — keeps Render Free container comfortably inside **512 MB RAM**. |
+| **Multi-stage Docker + Gemini cloud multimodal vs. local Whisper** | Uses Gemini API quota per clip/photo | Zero PyTorch/FFmpeg RAM bloat — keeps Render Free container comfortably inside **512 MB RAM** with fast `uv sync --frozen` cold builds. |
 | **`SECURITY DEFINER` RPCs for Groups/Admin** | Extra SQL function surface | Allows narrow cross-user reads/writes while keeping runtime role `twiggy_app` strictly **`NOBYPASSRLS`**. |
 | **Fixed UTC+5:30 IST offset** | Hardcoded offset (India has no DST) | Zero `tzdata` dependency across Windows dev machines and slim Linux containers. |
 | **Honest Eval Failure (`#5`)** | Reported **24/25 (96.0%)** instead of tweaking data | `"order 10 paneer biryanis"` in Pune had no open restaurant carrying paneer biryani — Genie refused to fabricate one and offered safe alternatives (**0 violations**). |
