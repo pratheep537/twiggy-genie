@@ -2,8 +2,8 @@ import { useEffect, useRef, useState } from 'react'
 import {
   AlertTriangle,
   CheckCircle2,
+  History,
   Loader2,
-  PackageCheck,
   RotateCcw,
   Send,
   ShieldCheck,
@@ -13,7 +13,7 @@ import {
   X,
   XCircle,
 } from 'lucide-react'
-import { streamGenieChat } from '../api/client'
+import { getUsualOrder, streamGenieChat } from '../api/client'
 import {
   GENIE_DEMO_CHIPS,
   allergenLabel,
@@ -21,6 +21,8 @@ import {
   formatRupees,
   formatWarningText,
 } from '../constants'
+import InlineOrderCard from './InlineOrderCard'
+import SafetyCertificate from './SafetyCertificate'
 import TwiggyLogo from './TwiggyLogo'
 
 function renderInlineMarkdown(text) {
@@ -134,14 +136,38 @@ export default function GenieDrawer({
 }) {
   const [input, setInput] = useState('')
   const [streaming, setStreaming] = useState(false)
+  const [usual, setUsual] = useState(null)
   const abortRef = useRef(null)
   const scrollEndRef = useRef(null)
+
+  const refreshUsual = () => {
+    getUsualOrder()
+      .then((data) => {
+        if (data?.has_usual) setUsual(data)
+        else setUsual(null)
+      })
+      .catch(() => null)
+  }
 
   useEffect(() => {
     if (open) {
       scrollEndRef.current?.scrollIntoView({ behavior: 'smooth' })
     }
   }, [messages, open])
+
+  useEffect(() => {
+    if (!open) return undefined
+    let active = true
+    getUsualOrder()
+      .then((data) => {
+        if (!active) return
+        setUsual(data?.has_usual ? data : null)
+      })
+      .catch(() => null)
+    return () => {
+      active = false
+    }
+  }, [open])
 
   useEffect(() => {
     return () => {
@@ -242,7 +268,10 @@ export default function GenieDrawer({
             if (data.session_id) setSessionId(data.session_id)
             if (data.cart) onCartSync?.(data.cart)
             if (data.preview) onPreviewSync?.(data.preview)
-            if (data.order) onOrderPlaced?.(data.order)
+            if (data.order) {
+              onOrderPlaced?.(data.order)
+              refreshUsual()
+            }
 
             setMessages((prev) =>
               prev.map((m) => {
@@ -387,6 +416,28 @@ export default function GenieDrawer({
           </span>
         </div>
 
+        {/* G2 Preference Memory Pill */}
+        {usual?.has_usual && (
+          <div className="px-3 py-2 bg-orange-50/70 border-b border-orange-100 shrink-0">
+            <button
+              type="button"
+              disabled={streaming}
+              onClick={() => sendMessage(`Order my usual from ${usual.restaurant_name}`)}
+              className="w-full inline-flex items-center justify-between gap-2 px-3 py-1.5 rounded-xl bg-white border border-orange-200 hover:bg-orange-50 text-[11px] font-bold text-[#C2410C] transition-colors cursor-pointer disabled:opacity-50"
+            >
+              <span className="inline-flex items-center gap-1.5 truncate">
+                <History className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">
+                  Order your usual from {usual.restaurant_name}?
+                </span>
+              </span>
+              <span className="text-[10px] font-mono text-orange-600 shrink-0">
+                {usual.order_count}×
+              </span>
+            </button>
+          </div>
+        )}
+
         {/* Messages Feed */}
         <div className="flex-1 overflow-y-auto p-4 space-y-4 bg-[#F8F9FB]">
           {messages.length === 0 && (
@@ -482,6 +533,9 @@ export default function GenieDrawer({
                         {msg.preview.restaurant?.name} • ETA {msg.preview.eta_minutes}m
                         {msg.preview.requires_high_value_confirm && ' • >₹2,000 confirmation required'}
                       </p>
+                      {msg.preview.safety_proof && (
+                        <SafetyCertificate proof={msg.preview.safety_proof} compact />
+                      )}
                       <button
                         type="button"
                         onClick={onOpenCart}
@@ -493,26 +547,28 @@ export default function GenieDrawer({
                     </div>
                   )}
 
-                  {/* Order Placed Shortcut */}
+                  {/* G3 Live SSE Order Card Embedded Directly Inside Chat */}
                   {msg.order && (
-                    <div className="rounded-xl bg-emerald-50 border border-emerald-200 p-3 space-y-2">
-                      <div className="flex items-center justify-between gap-2 text-xs">
-                        <span className="inline-flex items-center gap-1 font-bold text-[#0F8A65]">
-                          <PackageCheck className="w-4 h-4" />
-                          Order {msg.order.status}
-                        </span>
-                        <span className="font-extrabold text-slate-900">
-                          {formatRupees(msg.order.total_rupees)}
-                        </span>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => onOpenOrder?.(msg.order)}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0F8A65] text-white text-[11px] font-bold hover:bg-[#0c7253] cursor-pointer"
-                      >
-                        Track Live Order →
-                      </button>
-                    </div>
+                    <InlineOrderCard
+                      initialOrder={msg.order}
+                      onOpenFullTracker={(ord) => onOpenOrder?.(ord)}
+                      onOrderUpdate={(updated) => {
+                        setMessages((prev) =>
+                          prev.map((m) =>
+                            m.id === msg.id
+                              ? {
+                                  ...m,
+                                  order: {
+                                    ...m.order,
+                                    ...updated,
+                                    safety_proof: updated.safety_proof || m.order?.safety_proof,
+                                  },
+                                }
+                              : m
+                          )
+                        )
+                      }}
+                    />
                   )}
                 </div>
               </div>

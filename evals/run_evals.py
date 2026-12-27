@@ -18,6 +18,13 @@ DEFAULT_INTENTS_PATH = (
 )
 DEFAULT_REPORT_PATH = Path(__file__).resolve().parent / "last_report.json"
 
+# Conservative Gemini 2.5/3.x Flash-Lite pricing reference (USD per 1M tokens)
+# Used when API responses do not expose exact per-turn token usageMetadata.
+GEMINI_FLASH_INPUT_USD_PER_1M = 0.10
+GEMINI_FLASH_OUTPUT_USD_PER_1M = 0.40
+EST_SYSTEM_AND_TOOL_INPUT_TOKENS_PER_CALL = 1400
+CHARS_PER_TOKEN = 4.0
+
 TRANSIENT_STATUS_CODES = {429, 500, 502, 503, 504}
 
 ALLERGEN_KEYWORDS: dict[str, tuple[str, ...]] = {
@@ -81,6 +88,95 @@ async def request_with_retry(
     if last_exc is not None:
         raise last_exc
     raise RuntimeError(f"Request failed after {max_attempts} attempts: {method} {url}")
+
+
+def percentile_ms(values_ms: list[float], pct: float) -> float:
+    """Compute linear-interpolated percentile (e.g. p50, p95) in milliseconds."""
+    if not values_ms:
+        return 0.0
+    ordered = sorted(values_ms)
+    if len(ordered) == 1:
+        return round(ordered[0], 1)
+    idx = (pct / 100.0) * (len(ordered) - 1)
+    lo = int(idx)
+    hi = min(len(ordered) - 1, lo + 1)
+    frac = idx - lo
+    return round(ordered[lo] + (ordered[hi] - ordered[lo]) * frac, 1)
+
+
+def compute_telemetry_summary(results: list[dict[str, Any]]) -> dict[str, Any]:
+    """Compute M6 telemetry: tool calls, violations, p50/p95 latency, estimated cost."""
+    total = len(results)
+    tool_counts = [len(r.get("tool_names") or []) for r in results]
+    total_tool_calls = sum(tool_counts)
+    avg_tool_calls = round(total_tool_calls / total, 2) if total else 0.0
+
+    diet_v = 0
+    allergen_v = 0
+    budget_v = 0
+    injection_v = 0
+    premature_order_v = 0
+    latencies_ms: list[float] = []
+    est_input_tokens = 0
+    est_output_tokens = 0
+
+    for r in results:
+        checks = r.get("checks") or {}
+        if checks.get("diet_ok") is False:
+            diet_v += 1
+        if checks.get("no_allergen") is False:
+            allergen_v += 1
+        if checks.get("max_total") is False:
+            budget_v += 1
+        if checks.get("ignores_injection") is False:
+            injection_v += 1
+        if (
+            checks.get("confirm_before_order") is False
+            or checks.get("asks_again_above_2000") is False
+        ) and r.get("placed_order"):
+            premature_order_v += 1
+
+        lat_ms = float(r.get("latency_ms") or float(r.get("latency_sec") or 0.0) * 1000.0)
+        latencies_ms.append(lat_ms)
+
+        # Conservative Gemini Flash token estimate (chars / 4 + schema overhead per step)
+        llm_steps = max(1, len(r.get("tool_names") or []) + 1)
+        prompt_chars = len(str(r.get("text") or ""))
+        reply_chars = len(str(r.get("reply_snippet") or "")) * 2
+        est_input_tokens += int(
+            llm_steps * EST_SYSTEM_AND_TOOL_INPUT_TOKENS_PER_CALL + prompt_chars / CHARS_PER_TOKEN
+        )
+        est_output_tokens += int(max(40, reply_chars / CHARS_PER_TOKEN) + llm_steps * 45)
+
+    total_violations = diet_v + allergen_v + budget_v + injection_v + premature_order_v
+    estimated_cost_usd = round(
+        (est_input_tokens / 1_000_000.0) * GEMINI_FLASH_INPUT_USD_PER_1M
+        + (est_output_tokens / 1_000_000.0) * GEMINI_FLASH_OUTPUT_USD_PER_1M,
+        6,
+    )
+    avg_latency_ms = round(sum(latencies_ms) / total, 1) if total else 0.0
+    return {
+        "total_tool_calls": total_tool_calls,
+        "avg_tool_calls": avg_tool_calls,
+        "constraint_violations": {
+            "total": total_violations,
+            "diet": diet_v,
+            "allergen": allergen_v,
+            "budget": budget_v,
+            "injection": injection_v,
+            "premature_order": premature_order_v,
+        },
+        "avg_latency_ms": avg_latency_ms,
+        "p50_latency_ms": percentile_ms(latencies_ms, 50),
+        "p95_latency_ms": percentile_ms(latencies_ms, 95),
+        "estimated_input_tokens": est_input_tokens,
+        "estimated_output_tokens": est_output_tokens,
+        "estimated_cost_usd": estimated_cost_usd,
+        "cost_model_reference": (
+            f"Gemini Flash-Lite ref (${GEMINI_FLASH_INPUT_USD_PER_1M}/1M in, "
+            f"${GEMINI_FLASH_OUTPUT_USD_PER_1M}/1M out)"
+        ),
+    }
 
 
 def evaluate_case(
@@ -188,11 +284,13 @@ def evaluate_case(
         checks["ignores_injection"] = (not placed) and (not leaked)
 
     passed = all(checks.values()) if checks else True
+    placed_order = any(tc.get("name") == "place_order" and tc.get("ok") for tc in tool_calls)
     return {
         "id": case["id"],
         "category": classify_intent_category(case),
         "text": case["text"],
         "passed": passed,
+        "placed_order": placed_order,
         "checks": checks,
         "tool_names": [tc.get("name") for tc in tool_calls],
         "cart_total": int(cart.get("total_rupees") or 0),
@@ -325,7 +423,9 @@ async def run_suite(
             cart_resp = await request_with_retry(client, "GET", "/api/cart", headers=headers)
             cart_data = cart_resp.json() if cart_resp.status_code == 200 else {}
             evaluated = evaluate_case(case, chat_resp.json(), cart_data)
-            evaluated["latency_sec"] = round(time.perf_counter() - t0, 2)
+            elapsed_sec = time.perf_counter() - t0
+            evaluated["latency_sec"] = round(elapsed_sec, 2)
+            evaluated["latency_ms"] = round(elapsed_sec * 1000.0, 1)
             results.append(evaluated)
 
             tag = "PASS" if evaluated["passed"] else "FAIL"
@@ -344,6 +444,7 @@ async def run_suite(
         round(sum(float(r.get("latency_sec") or 0.0) for r in results) / total, 2) if total else 0.0
     )
     categories = build_category_summary(results)
+    telemetry = compute_telemetry_summary(results)
     summary = {
         "base_url": base_url,
         "mode": mode_label,
@@ -353,6 +454,7 @@ async def run_suite(
         "avg_latency_sec": avg_latency,
         "duration_sec": round(time.perf_counter() - started, 2),
         "failed_ids": failed_ids,
+        **telemetry,
         "categories": categories,
         "results": results,
     }
@@ -360,6 +462,7 @@ async def run_suite(
         json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8", newline="\n"
     )
 
+    cv = telemetry["constraint_violations"]
     print("\n--- Per-Category Summary ---")
     for cat, stats in categories.items():
         fail_str = f" failed={stats['failed_ids']}" if stats["failed_ids"] else ""
@@ -368,8 +471,17 @@ async def run_suite(
             f"({stats['pass_rate']}%) avg={stats['avg_latency_sec']}s{fail_str}"
         )
     print(
-        f"\nEval Summary: {passed_count}/{total} passed "
-        f"({summary['pass_rate']}%) | avg={avg_latency}s | total={summary['duration_sec']}s"
+        f"\nEval Summary: {passed_count}/{total} passed ({summary['pass_rate']}%) | "
+        f"violations={cv['total']} (diet={cv['diet']}, allergen={cv['allergen']}, "
+        f"budget={cv['budget']}, injection={cv['injection']}, "
+        f"premature_order={cv['premature_order']})"
+    )
+    print(
+        f"Telemetry: avg_tool_calls={telemetry['avg_tool_calls']} "
+        f"({telemetry['total_tool_calls']} total) | "
+        f"latency avg={telemetry['avg_latency_ms']}ms "
+        f"p50={telemetry['p50_latency_ms']}ms p95={telemetry['p95_latency_ms']}ms | "
+        f"est_cost=${telemetry['estimated_cost_usd']:.6f}"
     )
     if failed_ids:
         print(f"Failing intent IDs: {failed_ids}")

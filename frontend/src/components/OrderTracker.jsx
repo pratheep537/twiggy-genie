@@ -16,6 +16,7 @@ import { cancelOrder, listOrders, streamOrderStatus } from '../api/client'
 import { ORDER_STEPS, formatRupees, formatTimeShort } from '../constants'
 import ModalShell from './ModalShell'
 import OrderDeliveryMap from './OrderDeliveryMap'
+import SafetyCertificate from './SafetyCertificate'
 
 const CANCELLABLE_WINDOW_SEC = 120
 
@@ -275,6 +276,10 @@ export default function OrderTracker({
 
               {/* Live Delivery Mini-Map (Leaflet + OpenStreetMap / CARTO Voyager) */}
               <OrderDeliveryMap order={tracked} elapsedSeconds={elapsedNow} />
+
+              {tracked.safety_proof && (
+                <SafetyCertificate proof={tracked.safety_proof} />
+              )}
 
               {/* 5-step Swiggy Progress Bar */}
               {isCancelled ? (
