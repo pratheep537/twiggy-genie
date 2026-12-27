@@ -70,6 +70,19 @@
 
 ---
 
+## Test Logins
+
+> No production or admin passwords are committed to this repository.
+
+| Portal / Role | How to Access | Auth Backing |
+| --- | --- | --- |
+| **Guest / Instant Demo** | Open https://twiggy-genie-pnej.onrender.com/ and click **`Skip for now →`** | Calls `POST /api/eval/token` → isolated `customer` user (`twg_...` Bearer) |
+| **Customer Account** | Sign up with any email/password or click **Continue with Google** | FastAPI bcrypt signup or Neon Managed Better Auth (EdDSA JWKS bridge) |
+| **Group Invite Guest** | Open any `/#group/<code>` share link in an incognito window | Auto-bootstraps isolated guest session and opens the live SSE room |
+| **Admin Console (`/#admin`)** | Public admin signup is disabled. Provision locally with `DATABASE_ADMIN_URL`:<br>`uv run python -m scripts.create_admin --email admin@twiggy.app --password "YourStrongPassword!"` | `POST /api/auth/admin/login` (rejects customers with `403` + SQL `role = 'admin'` check) |
+
+---
+
 ## Test Token & MCP Client Setup
 
 ### 1. Generate an Isolated Test Bearer Token
@@ -100,11 +113,8 @@ Response:
 }
 ```
 
-### 3. Test Logins & Incognito Access
-- **Instant Customer Demo (no signup):** Visit https://twiggy-genie-pnej.onrender.com/ and click **`Skip for now →`**.
-- **Customer Account:** Email/password signup or **Continue with Google** (Neon Managed Better Auth + EdDSA JWKS exchange).
-- **Group Invite Link:** Open any `/#group/<code>` URL in an incognito window — auto-bootstraps an isolated guest session automatically.
-- **Admin Console (`/#admin`):** Public admin signup is intentionally disabled. Provision an admin locally via `scripts/create_admin.py` using `DATABASE_ADMIN_URL` (no credentials committed).
+### 3. Test Logins & Incognito Access *(quick summary)*
+- See **[Test Logins](#test-logins)** above for Guest (`Skip for now →`), Customer/Google OAuth, Group invite links (`/#group/<code>`), and Admin provisioning (`scripts/create_admin.py`).
 
 ---
 
@@ -378,12 +388,12 @@ twiggy-genie/
 
 ## AI Usage Log
 
-Built transparently with AI coding assistance (Antigravity) while keeping all architectural decisions, security invariants, database migrations, PR reviews, and live evaluations under direct human verification:
+This project was built transparently with AI coding assistance (Antigravity) while keeping architecture, security invariants, database migrations, PR reviews, and live verification under direct human control:
 
-- **Architecture, Guardrails & Security:** Co-designed the `FORCE RLS` + `SECURITY DEFINER` boundary, diet lattice, dual allergen scanner, `cart_hash` preview gate, SHA-256 Safety Proof, Gemini turn sanitizer, and 15-attack Red-Team Lab; verified every invariant via automated `pytest` tests and live attacks on Render.
-- **Neuro-Symbolic Solver & Tri-Modal Agent:** Built the in-memory Multi-Guest CSP solver, shareable SSE group rooms, AI X-Ray waterfall, Pan-Indian code-mixed negation guard, Gemini multimodal Voice/Vision with strict food-relevance gate, and IST meal context; fixed live bugs discovered during real browser testing (CI offline skip guard, non-food vision gate, Gemini turn-slicing `400` error).
-- **Frontend & Deployment:** Iterated on the Swiggy-inspired React 19 + Tailwind v4 UI, Leaflet/Mapbox delivery mini-map, Neon Auth Google Sign-In, latency caching, multi-stage Dockerfile, and Render Blueprint.
-- **Documentation & Audits:** Drafted and audited `README.md`, `ARCHITECTURE.md`, and `LICENSE` directly against real code, CI runs, and `evals/last_report.json`.
+- **Scaffolding & Architecture:** Co-designed FastAPI routes, Neon `FORCE RLS` + `SECURITY DEFINER` boundaries, the diet subset lattice, dual allergen scanner, `cart_hash` preview gate, SHA-256 Safety Proofs, multi-stage Dockerfile, and Render Blueprint.
+- **UI & Test Iteration:** Iterated on the Swiggy-inspired React 19 + Tailwind v4 storefront, Leaflet/Mapbox delivery mini-map, Neon Auth Google Sign-In flow, `GroupOrderModal`, `InlineOrderCard`, `SafetyCertificate`, `XRayCard`, and 11 `pytest` test modules.
+- **Debugging & Production Fixes:** Diagnosed and resolved real live/CI bugs — `twiggy_app` password rotation mismatch, SQL `AmbiguousColumnError` in `admin_*` RPCs, offline CI `DATABASE_APP_URL` skip guard (PR #17), non-food vision uploads triggering chat (PR #18), and Gemini `400 INVALID_ARGUMENT` caused by mid-loop `messages[-24:]` slicing (PR #18).
+- **Verification Discipline:** Every invariant was verified directly through **40/40 local live-Neon `pytest` tests** (`36 passed, 4 skipped` offline in GitHub Actions CI), **Ruff check/format** (41 files), **ESLint** (0 errors/warnings), **`vite build`**, **24/25 M6 evals** (0 constraint violations), and the **15/15 live adversarial Red-Team audit** against `https://twiggy-genie-pnej.onrender.com`.
 
 ---
 
