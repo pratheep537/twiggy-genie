@@ -71,22 +71,24 @@ export default function AdminDashboard({ user, onLogout }) {
 
   useEffect(() => {
     let active = true
-    Promise.all([
+    Promise.allSettled([
       getAdminOverview(),
       getAdminOrders(100),
       getAdminAuditLogs(150),
       getAdminRestaurants({ limit: 150 }),
     ])
-      .then(([ov, ord, logs, rests]) => {
+      .then(([ovRes, ordRes, logsRes, restsRes]) => {
         if (!active) return
-        setOverview(ov)
-        setOrders(ord.orders || [])
-        setAuditLogs(logs.logs || [])
-        setRestaurants(rests.restaurants || [])
-        setError('')
-      })
-      .catch((err) => {
-        if (active) setError(err.message || 'Failed to load admin console data.')
+        const errors = []
+        if (ovRes.status === 'fulfilled') setOverview(ovRes.value)
+        else errors.push(ovRes.reason?.message || 'Overview failed')
+        if (ordRes.status === 'fulfilled') setOrders(ordRes.value.orders || [])
+        else errors.push(ordRes.reason?.message || 'Orders failed')
+        if (logsRes.status === 'fulfilled') setAuditLogs(logsRes.value.logs || [])
+        else errors.push(logsRes.reason?.message || 'Audit logs failed')
+        if (restsRes.status === 'fulfilled') setRestaurants(restsRes.value.restaurants || [])
+        else errors.push(restsRes.reason?.message || 'Restaurants failed')
+        setError(errors.join(' • '))
       })
       .finally(() => {
         if (active) setLoading(false)

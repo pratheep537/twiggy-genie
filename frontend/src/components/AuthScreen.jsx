@@ -318,19 +318,6 @@ export default function AuthScreen({ onAuthenticated }) {
             </p>
           </div>
 
-          {error && (
-            <div
-              className={`rounded-xl p-3 text-xs flex items-start gap-2 border ${
-                isAdmin
-                  ? 'bg-red-950/60 border-red-800 text-red-200'
-                  : 'bg-red-50 border-red-200 text-red-800'
-              }`}
-            >
-              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-              <span>{error}</span>
-            </div>
-          )}
-
           {!isAdmin && isNeonAuthConfigured && (
             <div className="space-y-4">
               <button
@@ -532,15 +519,17 @@ export default function AuthScreen({ onAuthenticated }) {
             </div>
           )}
 
-          {isAdmin && (
-            <div className="rounded-xl bg-slate-950 border border-slate-800 p-3.5 text-[11px] text-slate-400 space-y-1">
-              <p className="font-bold text-slate-200">Public admin signup is disabled</p>
-              <p>
-                Provision admins locally via:{' '}
-                <code className="font-mono text-[#FC8019]">
-                  uv run python -m scripts.create_admin --email ... --password ...
-                </code>
-              </p>
+          {error && (
+            <div
+              role="alert"
+              className={`rounded-xl p-3 text-xs flex items-start gap-2 border ${
+                isAdmin
+                  ? 'bg-red-950/60 border-red-800 text-red-200'
+                  : 'bg-red-50 border-red-200 text-red-800'
+              }`}
+            >
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>{error}</span>
             </div>
           )}
         </div>
