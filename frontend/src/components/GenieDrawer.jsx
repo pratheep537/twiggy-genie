@@ -1,29 +1,84 @@
 import { useEffect, useRef, useState } from 'react'
 import {
+  Activity,
   AlertTriangle,
+  Camera,
   CheckCircle2,
   History,
   Loader2,
+  Mic,
   RotateCcw,
   Send,
   ShieldCheck,
   ShoppingBag,
   Square,
+  Volume2,
+  VolumeX,
   Wrench,
   X,
   XCircle,
 } from 'lucide-react'
-import { getUsualOrder, streamGenieChat } from '../api/client'
+import {
+  extractOrderFromImage,
+  getUsualOrder,
+  streamGenieChat,
+  transcribeVoice,
+} from '../api/client'
 import {
   GENIE_DEMO_CHIPS,
   allergenLabel,
   dietLabel,
   formatRupees,
   formatWarningText,
+  getIstMealWindow,
+  getRegionalChipForCity,
 } from '../constants'
 import InlineOrderCard from './InlineOrderCard'
 import SafetyCertificate from './SafetyCertificate'
 import TwiggyLogo from './TwiggyLogo'
+import XRayCard from './XRayCard'
+
+function stripMarkdownForSpeech(text) {
+  return String(text || '')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/₹/g, 'rupees ')
+    .replace(/[#*_>-]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+function compressImageToJpeg(file, maxEdge = 1024, quality = 0.82) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onerror = () => reject(new Error('Could not read image file.'))
+    reader.onload = () => {
+      const img = new Image()
+      img.onerror = () => reject(new Error('Invalid image file.'))
+      img.onload = () => {
+        const scale = Math.min(1, maxEdge / Math.max(img.width, img.height))
+        const w = Math.max(1, Math.round(img.width * scale))
+        const h = Math.max(1, Math.round(img.height * scale))
+        const canvas = document.createElement('canvas')
+        canvas.width = w
+        canvas.height = h
+        const ctx = canvas.getContext('2d')
+        if (!ctx) return reject(new Error('Canvas unavailable.'))
+        ctx.drawImage(img, 0, 0, w, h)
+        canvas.toBlob(
+          (blob) => {
+            if (!blob) return reject(new Error('Image compression failed.'))
+            resolve({ blob, dataUrl: canvas.toDataURL('image/jpeg', 0.5) })
+          },
+          'image/jpeg',
+          quality
+        )
+      }
+      img.src = String(reader.result || '')
+    }
+    reader.readAsDataURL(file)
+  })
+}
 
 function renderInlineMarkdown(text) {
   const parts = String(text).split(/(\*\*[^*]+\*\*|`[^`]+`)/g)
@@ -137,8 +192,36 @@ export default function GenieDrawer({
   const [input, setInput] = useState('')
   const [streaming, setStreaming] = useState(false)
   const [usual, setUsual] = useState(null)
+  const [xrayOn, setXrayOn] = useState(false)
+  const [ttsEnabled, setTtsEnabled] = useState(false)
+  const [recording, setRecording] = useState(false)
+  const [recordSecs, setRecordSecs] = useState(0)
+  const [mediaBusy, setMediaBusy] = useState('') // '' | 'transcribing' | 'vision'
+  const [mediaError, setMediaError] = useState('')
+  const [photoPreview, setPhotoPreview] = useState(null)
   const abortRef = useRef(null)
   const scrollEndRef = useRef(null)
+  const recorderRef = useRef(null)
+  const recTimerRef = useRef(null)
+  const recChunksRef = useRef([])
+  const fileInputRef = useRef(null)
+
+  const regionalChip = getRegionalChipForCity(profile?.city)
+  const mealWindow = getIstMealWindow()
+
+  const speakText = (rawText) => {
+    if (!ttsEnabled || typeof window === 'undefined' || !window.speechSynthesis) return
+    const cleaned = stripMarkdownForSpeech(rawText)
+    if (!cleaned) return
+    window.speechSynthesis.cancel()
+    const utter = new SpeechSynthesisUtterance(cleaned)
+    const voices = window.speechSynthesis.getVoices()
+    const inVoice = voices.find((v) => v.lang?.toLowerCase().startsWith('en-in'))
+    if (inVoice) utter.voice = inVoice
+    utter.lang = inVoice?.lang || 'en-IN'
+    utter.rate = 1.02
+    window.speechSynthesis.speak(utter)
+  }
 
   const refreshUsual = () => {
     getUsualOrder()
@@ -172,6 +255,15 @@ export default function GenieDrawer({
   useEffect(() => {
     return () => {
       abortRef.current?.abort()
+      clearInterval(recTimerRef.current)
+      try {
+        recorderRef.current?.stop()
+      } catch {
+        // Already stopped
+      }
+      if (typeof window !== 'undefined' && window.speechSynthesis) {
+        window.speechSynthesis.cancel()
+      }
     }
   }, [])
 
@@ -272,6 +364,7 @@ export default function GenieDrawer({
               onOrderPlaced?.(data.order)
               refreshUsual()
             }
+            if (data.reply) speakText(data.reply)
 
             setMessages((prev) =>
               prev.map((m) => {
@@ -290,6 +383,7 @@ export default function GenieDrawer({
                   tools: finalTools,
                   preview: data.preview || null,
                   order: data.order || null,
+                  telemetry: data.telemetry || null,
                   streaming: false,
                 }
               })
@@ -339,6 +433,107 @@ export default function GenieDrawer({
     setStreaming(false)
   }
 
+  const stopRecording = () => {
+    clearInterval(recTimerRef.current)
+    setRecording(false)
+    try {
+      if (recorderRef.current && recorderRef.current.state !== 'inactive') {
+        recorderRef.current.stop()
+      }
+    } catch {
+      // Already stopped
+    }
+  }
+
+  const handleToggleMic = async () => {
+    if (recording) {
+      stopRecording()
+      return
+    }
+    setMediaError('')
+    if (
+      typeof navigator === 'undefined' ||
+      !navigator.mediaDevices?.getUserMedia ||
+      typeof MediaRecorder === 'undefined'
+    ) {
+      setMediaError('Voice recording is not supported in this browser.')
+      return
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+      const preferred = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
+        ? 'audio/webm;codecs=opus'
+        : MediaRecorder.isTypeSupported('audio/mp4')
+          ? 'audio/mp4'
+          : ''
+      const recorder = preferred
+        ? new MediaRecorder(stream, { mimeType: preferred })
+        : new MediaRecorder(stream)
+      recChunksRef.current = []
+      recorderRef.current = recorder
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) recChunksRef.current.push(ev.data)
+      }
+      recorder.onstop = async () => {
+        stream.getTracks().forEach((t) => t.stop())
+        const blob = new Blob(recChunksRef.current, {
+          type: recorder.mimeType || 'audio/webm',
+        })
+        if (blob.size < 200) {
+          setMediaError('Recording was too short. Please try again.')
+          return
+        }
+        setMediaBusy('transcribing')
+        try {
+          const res = await transcribeVoice(blob, profile?.city)
+          if (res?.transcript) {
+            sendMessage(res.transcript)
+          }
+        } catch (err) {
+          setMediaError(err.message || 'Voice transcription failed.')
+        } finally {
+          setMediaBusy('')
+        }
+      }
+
+      recorder.start()
+      setRecording(true)
+      setRecordSecs(0)
+      recTimerRef.current = setInterval(() => {
+        setRecordSecs((s) => {
+          if (s + 1 >= 20) {
+            stopRecording()
+            return 20
+          }
+          return s + 1
+        })
+      }, 1000)
+    } catch {
+      setMediaError('Microphone permission denied. Enable mic access to use voice ordering.')
+    }
+  }
+
+  const handlePhotoSelected = async (e) => {
+    const file = e.target.files?.[0]
+    e.target.value = ''
+    if (!file) return
+    setMediaError('')
+    setMediaBusy('vision')
+    try {
+      const { blob, dataUrl } = await compressImageToJpeg(file, 1024, 0.82)
+      setPhotoPreview(dataUrl)
+      const res = await extractOrderFromImage(blob, profile?.city)
+      if (res?.extracted_prompt) {
+        sendMessage(res.extracted_prompt)
+      }
+    } catch (err) {
+      setMediaError(err.message || 'Could not analyze image.')
+    } finally {
+      setMediaBusy('')
+      setTimeout(() => setPhotoPreview(null), 5000)
+    }
+  }
+
   const handleKeyDown = (e) => {
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault()
@@ -383,6 +578,41 @@ export default function GenieDrawer({
           </div>
 
           <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              onClick={() => setXrayOn((v) => !v)}
+              className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10px] font-extrabold border transition-colors cursor-pointer ${
+                xrayOn
+                  ? 'bg-slate-900 border-slate-900 text-orange-400'
+                  : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
+              }`}
+              title="Toggle Glass-Box AI X-Ray latency & safety waterfall"
+              aria-pressed={xrayOn}
+            >
+              <Activity className="w-3 h-3" />
+              X-Ray
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setTtsEnabled((v) => {
+                  if (v && typeof window !== 'undefined' && window.speechSynthesis) {
+                    window.speechSynthesis.cancel()
+                  }
+                  return !v
+                })
+              }}
+              className={`p-2 rounded-lg transition-colors cursor-pointer ${
+                ttsEnabled
+                  ? 'bg-orange-50 text-[#FC8019]'
+                  : 'text-slate-500 hover:bg-slate-100 hover:text-slate-800'
+              }`}
+              title={ttsEnabled ? 'Mute voice replies' : 'Read replies aloud (en-IN)'}
+              aria-label={ttsEnabled ? 'Mute voice replies' : 'Read replies aloud'}
+              aria-pressed={ttsEnabled}
+            >
+              {ttsEnabled ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
+            </button>
             <button
               type="button"
               onClick={onResetChat}
@@ -458,6 +688,20 @@ export default function GenieDrawer({
                   Try a live demo prompt
                 </p>
                 <div className="flex flex-col gap-2">
+                  <button
+                    type="button"
+                    onClick={() => sendMessage(mealWindow.geniePrompt)}
+                    className="text-left px-3 py-2.5 rounded-xl border border-orange-200 bg-orange-50/70 text-[#C2410C] hover:bg-orange-100 text-xs font-semibold transition-all cursor-pointer"
+                  >
+                    {mealWindow.emoji} {mealWindow.geniePrompt}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => sendMessage(regionalChip.prompt)}
+                    className="text-left px-3 py-2.5 rounded-xl border border-emerald-200 bg-emerald-50/70 text-[#0F8A65] hover:bg-emerald-100 text-xs font-semibold transition-all cursor-pointer"
+                  >
+                    🗣️ {regionalChip.lang}: &ldquo;{regionalChip.prompt}&rdquo;
+                  </button>
                   {GENIE_DEMO_CHIPS.map((chip) => (
                     <button
                       key={chip.label}
@@ -571,6 +815,9 @@ export default function GenieDrawer({
                     />
                   )}
                 </div>
+
+                {/* Glass-Box AI X-Ray Latency & Safety Waterfall */}
+                {xrayOn && msg.telemetry && <XRayCard telemetry={msg.telemetry} />}
               </div>
             )
           })}
@@ -606,16 +853,81 @@ export default function GenieDrawer({
           </div>
         )}
 
-        {/* Composer */}
-        <div className="p-3 bg-white border-t border-slate-100 shrink-0">
-          <div className="flex items-end gap-2">
+        {/* Composer (Text + Gemini Multimodal Voice + Photo Snap) */}
+        <div className="p-3 bg-white border-t border-slate-100 shrink-0 space-y-2">
+          {(mediaBusy || mediaError || recording || photoPreview) && (
+            <div className="flex items-center justify-between gap-2 text-[11px] px-2.5 py-1.5 rounded-xl bg-slate-50 border border-slate-200/80">
+              {recording ? (
+                <span className="inline-flex items-center gap-1.5 font-bold text-[#E43B4F]">
+                  <span className="w-2 h-2 rounded-full bg-[#E43B4F] animate-pulse" />
+                  Listening ({`0:${String(recordSecs).padStart(2, '0')}`}/0:20) — tap stop when done
+                </span>
+              ) : mediaBusy === 'transcribing' ? (
+                <span className="inline-flex items-center gap-1.5 font-semibold text-[#C2410C]">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  Transcribing with Gemini...
+                </span>
+              ) : mediaBusy === 'vision' ? (
+                <span className="inline-flex items-center gap-1.5 font-semibold text-[#0F8A65]">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  Analyzing photo safely with Gemini...
+                </span>
+              ) : mediaError ? (
+                <span className="text-red-700 font-medium">{mediaError}</span>
+              ) : photoPreview ? (
+                <span className="inline-flex items-center gap-2 text-emerald-700 font-semibold">
+                  <img
+                    src={photoPreview}
+                    alt="Uploaded preview"
+                    className="w-6 h-6 rounded object-cover border border-emerald-200"
+                  />
+                  Photo sent through Genie guardrails ✓
+                </span>
+              ) : null}
+            </div>
+          )}
+
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept="image/*"
+            capture="environment"
+            className="hidden"
+            onChange={handlePhotoSelected}
+          />
+
+          <div className="flex items-end gap-1.5">
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              disabled={streaming || recording || Boolean(mediaBusy)}
+              className="h-10 w-9 rounded-xl bg-[#F5F6F8] border border-slate-200 text-slate-600 hover:bg-orange-50 hover:text-[#FC8019] flex items-center justify-center shrink-0 disabled:opacity-40 cursor-pointer"
+              title="Snap a handwritten list, menu, or food photo"
+              aria-label="Upload food photo"
+            >
+              <Camera className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={handleToggleMic}
+              disabled={streaming || Boolean(mediaBusy)}
+              className={`h-10 w-9 rounded-xl border flex items-center justify-center shrink-0 disabled:opacity-40 cursor-pointer transition-colors ${
+                recording
+                  ? 'bg-[#E43B4F] border-[#E43B4F] text-white animate-pulse'
+                  : 'bg-[#F5F6F8] border-slate-200 text-slate-600 hover:bg-orange-50 hover:text-[#FC8019]'
+              }`}
+              title={recording ? 'Stop recording' : 'Voice order (English, Hinglish, Tanglish, Kanglish...)'}
+              aria-label={recording ? 'Stop voice recording' : 'Start voice recording'}
+            >
+              {recording ? <Square className="w-3.5 h-3.5 fill-current" /> : <Mic className="w-4 h-4" />}
+            </button>
             <textarea
               rows={1}
               value={input}
               onChange={(e) => setInput(e.target.value)}
               onKeyDown={handleKeyDown}
-              placeholder="Ask Genie for safe dishes, bulk orders..."
-              disabled={streaming}
+              placeholder="Ask in English, Tanglish, Hinglish..."
+              disabled={streaming || recording}
               className="flex-1 resize-none max-h-24 rounded-xl bg-[#F5F6F8] border border-slate-200 px-3 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:bg-white focus:border-[#FC8019] focus:outline-none focus:ring-2 focus:ring-orange-100 disabled:opacity-60"
             />
             {streaming ? (
@@ -632,7 +944,7 @@ export default function GenieDrawer({
               <button
                 type="button"
                 onClick={() => sendMessage()}
-                disabled={!input.trim()}
+                disabled={!input.trim() || recording}
                 className="h-10 w-10 rounded-xl bg-[#FC8019] text-white flex items-center justify-center hover:bg-[#E56D0C] disabled:opacity-40 disabled:cursor-not-allowed shrink-0 transition-colors cursor-pointer"
                 title="Send message"
                 aria-label="Send message"

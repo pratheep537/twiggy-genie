@@ -26,6 +26,7 @@ from app.routes.auth import router as auth_router
 from app.routes.chat import router as chat_router
 from app.routes.commerce import router as commerce_router
 from app.routes.groups import router as groups_router
+from app.routes.multimodal import router as multimodal_router
 
 FRONTEND_DIR = Path(__file__).resolve().parents[2] / "frontend"
 FRONTEND_DIST_DIR = FRONTEND_DIR / "dist"
@@ -112,6 +113,7 @@ def create_app() -> FastAPI:
     app.include_router(admin_router)
     app.include_router(commerce_router)
     app.include_router(groups_router)
+    app.include_router(multimodal_router)
     app.include_router(chat_router)
 
     dist_assets_dir = FRONTEND_DIST_DIR / "assets"

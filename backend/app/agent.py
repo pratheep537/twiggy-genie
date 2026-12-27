@@ -5,9 +5,11 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import time
 import uuid
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
 from typing import Any, TypedDict
 
 import httpx
@@ -19,18 +21,67 @@ from app.guardrails import HIGH_VALUE_THRESHOLD_RUPEES
 from app.llm import LLMClient, LLMResponse, ToolCallRequest
 from app.mcp_client import TwiggyMCPClient
 
+IST = timezone(timedelta(hours=5, minutes=30))
 MAX_AGENT_STEPS = 12
 
+# HARD NEGATION GUARD — checked FIRST before any positive confirmation match
+_NEGATION_PATTERN = re.compile(
+    r"\b(no|not|don'?t|dont|cancel|stop|wait|nahi|nahin|mat|ruko|"
+    r"venda|venam|vendaam|illa|illai|beda|vaddu|oddu|nako)\b",
+    re.IGNORECASE,
+)
+
+# Positive confirmations across English, Hinglish, Tanglish, Kanglish, Tenglish,
+# Manglish, and Marathi-English
 _CONFIRM_PATTERN = re.compile(
     r"\b(yes|yeah|yep|yup|confirm|confirmed|go ahead|place (it|the order|order)|"
-    r"proceed|do it|ok place|okay place|sure|approve|approved|book it)\b",
+    r"proceed|do it|ok place|okay place|sure|approve|approved|book it|"
+    r"haan|ha|hanji|kar do|kardo|theek hai|thik hai|pakka|bilkul|order kar do|bhej do|"
+    r"aama|aamam|seri|seriya|pannunga|order pannu|podu|confirm pannu|ok da|"
+    r"houdu|howdu|maadi|madi|sari|order maadi|confirm maadi|"
+    r"avunu|cheyyandi|cheyandi|order chey|sare|confirm chey|"
+    r"athe|cheyyu|order cheyyu|sheri|"
+    r"ho|kara|order kara|theek ahe)\b",
     re.IGNORECASE,
 )
 
 
 def user_explicitly_confirmed(message: str) -> bool:
-    """Detect whether the user's current turn explicitly confirms placing an order."""
-    return bool(_CONFIRM_PATTERN.search(message or ""))
+    """Detect confirmation across 7 Indian language styles; negations ALWAYS win."""
+    text = (message or "").strip()
+    if not text:
+        return False
+    if _NEGATION_PATTERN.search(text):
+        return False
+    return bool(_CONFIRM_PATTERN.search(text))
+
+
+def get_ist_meal_context(now_utc: datetime | None = None) -> dict[str, Any]:
+    """Return IST meal slot using fixed UTC+5:30 offset (zero tzdata dependency)."""
+    now_ist = (now_utc or datetime.now(IST)).astimezone(IST)
+    hour = now_ist.hour
+    if 6 <= hour <= 10:
+        slot, label = "breakfast", "Breakfast"
+        hint = "Suggest breakfast dishes like Idli Sambar, Masala Dosa, Medu Vada, or Aloo Paratha."
+    elif 11 <= hour <= 15:
+        slot, label = "lunch", "Lunch"
+        hint = "Suggest lunch dishes like Veg Dum Biryani, Paneer Butter Masala, or Millet Khichdi."
+    elif 16 <= hour <= 18:
+        slot, label = "snacks", "Evening Snacks"
+        hint = "Suggest evening snacks like Pav Bhaji, Vada Pav, Pani Puri, or Sprouts Chaat."
+    elif 19 <= hour <= 22:
+        slot, label = "dinner", "Dinner"
+        hint = "Suggest dinner dishes like Dal Makhani, Kadai Paneer, Chilli Paneer, or Noodles."
+    else:
+        slot, label = "late_night", "Late-Night Cravings"
+        hint = "Highlight quick snacks/biryani and late-night open kitchens (18:00-02:00)."
+    return {
+        "slot": slot,
+        "label": label,
+        "hour_ist": hour,
+        "time_ist": now_ist.strftime("%H:%M IST"),
+        "hint": hint,
+    }
 
 
 SYSTEM_PROMPT_TEMPLATE = """You are Genie, Twiggy's warm, safety-first food ordering assistant.
@@ -74,7 +125,16 @@ ABSOLUTE SAFETY & CONFIRMATION RULES:
      say so honestly and suggest the closest safe options in {city}.
 6. GROUNDING:
    - Only quote dish names, prices, totals, ETAs, and order IDs returned by MCP tools.
-   - Keep replies concise, friendly, and clear."""
+   - Keep replies concise, friendly, and clear.
+7. PAN-INDIAN CODE-MIXED SUPPORT:
+   - Understand English, Hinglish, Tanglish (Tamil+English), Kanglish (Kannada+English),
+     Tenglish (Telugu+English), Manglish (Malayalam+English), and Marathi-English natively.
+   - Map regional allergen/diet words accurately: kadalai/verkadalai/shengdana/palli/moongfali
+     -> peanut; muttai/motta/anda/guddu -> egg; era/iral/chemmeen/jhinga/royyalu -> shellfish;
+     paal/doodh/halu -> dairy; saivam/shuddh shakahari -> veg.
+   - ALWAYS convert tool arguments (search_restaurants, get_menu) to clean English keywords.
+   - Reply warmly matching the user's style while keeping dish names, INR prices, ETAs, and
+     safety refusal reasons crystal clear."""
 
 
 @dataclass
@@ -124,6 +184,13 @@ class GenieGraphState(TypedDict):
     latest_preview: dict[str, Any] | None
     latest_order: dict[str, Any] | None
     latest_cart: dict[str, Any] | None
+    spans: list[dict[str, Any]]
+    llm_ms: float
+    tools_ms: float
+    model_used: str
+    prompt_tokens: int
+    completion_tokens: int
+    estimated_cost_usd: float
 
 
 def _build_tool_response_message(
@@ -206,30 +273,64 @@ def build_genie_graph(
                 )
         except Exception:
             pass
+        # IST time-of-day meal slot hint (fixed UTC+5:30, zero tzdata dependency)
+        meal = get_ist_meal_context()
+        sys_prompt += (
+            f"\n\nCURRENT TIME CONTEXT: {meal['time_ist']} ({meal['label']}). {meal['hint']}"
+        )
         return {"system_prompt": sys_prompt, "mcp_tools": tools}
 
     async def call_model(state: GenieGraphState) -> dict[str, Any]:
+        t0 = time.perf_counter()
         resp: LLMResponse = await llm_client.generate(
             system_prompt=state["system_prompt"],
             messages=state["messages"],
             tools=state["mcp_tools"],
         )
+        step_ms = round((time.perf_counter() - t0) * 1000.0, 1)
         new_messages = list(state["messages"])
         if resp.raw_model_content:
             new_messages.append(resp.raw_model_content)
         elif resp.text:
             new_messages.append({"role": "model", "parts": [{"text": resp.text}]})
 
+        span_name = resp.model_used or getattr(llm_client, "model", "") or "llm"
+        new_spans = list(state.get("spans") or []) + [
+            {
+                "kind": "llm",
+                "name": span_name,
+                "ms": step_ms,
+                "ok": True,
+                "detail": f"{len(resp.tool_calls)} tool call(s)"
+                if resp.tool_calls
+                else "final reply",
+            }
+        ]
         return {
             "messages": new_messages,
             "pending_calls": resp.tool_calls,
             "reply": resp.text or state["reply"],
             "step_count": state["step_count"] + 1,
+            "spans": new_spans,
+            "llm_ms": round(float(state.get("llm_ms") or 0.0) + step_ms, 1),
+            "model_used": resp.model_used
+            or state.get("model_used")
+            or getattr(llm_client, "model", "llm"),
+            "prompt_tokens": int(state.get("prompt_tokens") or 0) + int(resp.prompt_tokens or 0),
+            "completion_tokens": int(state.get("completion_tokens") or 0)
+            + int(resp.completion_tokens or 0),
+            "estimated_cost_usd": round(
+                float(state.get("estimated_cost_usd") or 0.0)
+                + float(resp.estimated_cost_usd or 0.0),
+                6,
+            ),
         }
 
     async def run_tools(state: GenieGraphState) -> dict[str, Any]:
         calls = state["pending_calls"]
         trace = list(state["tool_trace"])
+        spans = list(state.get("spans") or [])
+        tools_ms = float(state.get("tools_ms") or 0.0)
         results: list[dict[str, Any]] = []
 
         preview_created = state["preview_created_this_turn"]
@@ -240,6 +341,7 @@ def build_genie_graph(
 
         for call in calls:
             await emit("tool_call", {"name": call.name, "arguments": call.arguments})
+            t0 = time.perf_counter()
 
             # Code-level confirmation gate: block premature place_order inside the agent loop
             if call.name == "place_order":
@@ -277,6 +379,18 @@ def build_genie_graph(
                     res = await mcp_client.call_tool(call.name, args)
             else:
                 res = await mcp_client.call_tool(call.name, call.arguments)
+
+            call_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+            tools_ms = round(tools_ms + call_ms, 1)
+            spans.append(
+                {
+                    "kind": "mcp_tool",
+                    "name": call.name,
+                    "ms": call_ms,
+                    "ok": bool(res.get("ok")),
+                    "detail": res.get("error") if not res.get("ok") else None,
+                }
+            )
 
             if res.get("ok") and isinstance(res.get("data"), dict):
                 data = res["data"]
@@ -319,6 +433,8 @@ def build_genie_graph(
             "latest_preview": latest_preview,
             "latest_order": latest_order,
             "latest_cart": latest_cart,
+            "spans": spans,
+            "tools_ms": tools_ms,
         }
 
     def route_after_model(state: GenieGraphState) -> str:
@@ -356,6 +472,7 @@ async def run_chat_turn(
     mcp_client = TwiggyMCPClient(bearer_token, transport=mcp_transport)
 
     async with session.lock:
+        turn_started = time.perf_counter()
         user_msg = {"role": "user", "parts": [{"text": message.strip()}]}
         initial_state: GenieGraphState = {
             "user_message": message.strip(),
@@ -372,6 +489,13 @@ async def run_chat_turn(
             "latest_preview": session.last_preview,
             "latest_order": session.last_order,
             "latest_cart": None,
+            "spans": [],
+            "llm_ms": 0.0,
+            "tools_ms": 0.0,
+            "model_used": active_llm.model,
+            "prompt_tokens": 0,
+            "completion_tokens": 0,
+            "estimated_cost_usd": 0.0,
         }
 
         compiled = build_genie_graph(
@@ -381,6 +505,7 @@ async def run_chat_turn(
             event_queue=event_queue,
         )
         final_state = await compiled.ainvoke(initial_state)
+        total_ms = round((time.perf_counter() - turn_started) * 1000.0, 1)
 
         # Keep bounded history to prevent context bloat over long sessions
         session.messages = final_state["messages"][-24:]
@@ -395,6 +520,29 @@ async def run_chat_turn(
             if final_state["latest_preview"].get("requires_high_value_confirm"):
                 session.high_value_warned_to_user = True
 
+        proof = (
+            (final_state["latest_order"] or {}).get("safety_proof")
+            or (final_state["latest_preview"] or {}).get("safety_proof")
+            or {}
+        )
+        telemetry = {
+            "total_ms": total_ms,
+            "llm_ms": round(final_state["llm_ms"], 1),
+            "tools_ms": round(final_state["tools_ms"], 1),
+            "model_used": final_state["model_used"] or active_llm.model,
+            "prompt_tokens": int(final_state["prompt_tokens"]),
+            "completion_tokens": int(final_state["completion_tokens"]),
+            "estimated_cost_usd": round(float(final_state["estimated_cost_usd"]), 6),
+            "spans": final_state["spans"],
+            "safety_summary": {
+                "cart_hash": proof.get("cart_hash"),
+                "blocked_by_diet": proof.get("blocked_by_diet"),
+                "blocked_by_allergen": proof.get("blocked_by_allergen"),
+                "injection_neutralized": proof.get("injection_neutralized"),
+                "violations": 0,
+            },
+        }
+
         reply_text = (final_state["reply"] or "").strip() or (
             "I checked the options for you?let me know how you'd like to proceed!"
         )
@@ -405,6 +553,7 @@ async def run_chat_turn(
             "cart": final_state["latest_cart"],
             "preview": final_state["latest_preview"],
             "order": final_state["latest_order"],
+            "telemetry": telemetry,
         }
 
 

@@ -293,3 +293,92 @@ export function dietLabel(id) {
   const match = DIETS.find((d) => d.id === id)
   return match ? match.label : String(id)
 }
+
+export const CITY_REGIONAL_CHIPS = {
+  Chennai: {
+    lang: 'Tanglish',
+    label: 'Tanglish • 300 kulla',
+    prompt: 'machan spicy veg 300 kulla, kadalai illama',
+  },
+  Bengaluru: {
+    lang: 'Kanglish',
+    label: 'Kanglish • 300 olage',
+    prompt: 'macha spicy veg 300 olage, peanut beda',
+  },
+  Hyderabad: {
+    lang: 'Tenglish',
+    label: 'Tenglish • 350 lopala',
+    prompt: 'bhai veg biryani 350 lopala, egg vaddu',
+  },
+  Delhi: {
+    lang: 'Hinglish',
+    label: 'Hinglish • 300 ke andar',
+    prompt: 'kuch spicy veg 300 ke andar, peanut nahi',
+  },
+  Mumbai: {
+    lang: 'Hinglish',
+    label: 'Hinglish • 300 ke andar',
+    prompt: 'kuch spicy veg 300 ke andar, peanut nahi',
+  },
+  Pune: {
+    lang: 'Hinglish',
+    label: 'Hinglish • 300 ke andar',
+    prompt: 'kuch spicy veg 300 ke andar, peanut nahi',
+  },
+}
+
+export function getRegionalChipForCity(city = 'Bengaluru') {
+  return CITY_REGIONAL_CHIPS[city] || CITY_REGIONAL_CHIPS.Bengaluru
+}
+
+export function getIstMealWindow(now = new Date()) {
+  const hourStr = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'Asia/Kolkata',
+    hour: 'numeric',
+    hour12: false,
+  }).format(now)
+  const hour = Number(hourStr) % 24
+  if (hour >= 6 && hour <= 10) {
+    return {
+      slot: 'breakfast',
+      label: 'Breakfast',
+      emoji: '🌅',
+      picks: ['Idli', 'Masala Dosa', 'Aloo Paratha'],
+      geniePrompt: 'Best quick breakfast under ₹250 right now',
+    }
+  }
+  if (hour >= 11 && hour <= 15) {
+    return {
+      slot: 'lunch',
+      label: 'Lunchtime',
+      emoji: '☀️',
+      picks: ['Biryani', 'Paneer', 'Khichdi'],
+      geniePrompt: 'Best quick lunch under ₹300 right now',
+    }
+  }
+  if (hour >= 16 && hour <= 18) {
+    return {
+      slot: 'snacks',
+      label: 'Evening Snacks',
+      emoji: '☕',
+      picks: ['Pav Bhaji', 'Vada Pav', 'Chaat'],
+      geniePrompt: 'Tasty evening snack under ₹200 right now',
+    }
+  }
+  if (hour >= 19 && hour <= 22) {
+    return {
+      slot: 'dinner',
+      label: 'Dinner',
+      emoji: '🌙',
+      picks: ['Dal Makhani', 'Paneer', 'Noodles'],
+      geniePrompt: 'Top-rated safe dinner under ₹350 right now',
+    }
+  }
+  return {
+    slot: 'late_night',
+    label: 'Late-Night Cravings',
+    emoji: '🌃',
+    picks: ['Biryani', 'Fried Rice', 'Chaat'],
+    geniePrompt: 'Late-night snack open now (18:00-02:00) under ₹300',
+  }
+}

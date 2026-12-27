@@ -22,11 +22,16 @@ from app.guardrails import (
     normalize_diet,
 )
 
-# Stopwords stripped from free-text food queries so plainto_tsquery stays high-recall
+# Stopwords stripped from free-text & Pan-Indian code-mixed food queries
 _QUERY_NOISE = re.compile(
     r"\b(order|please|want|need|give|me|a|an|the|some|something|food|dish|dishes|"
     r"restaurant|restaurants|under|below|less|than|within|minutes?|mins?|rs|inr|rupees?|"
-    r"i|am|im|allergic|to|no|without|for|in|from|with)\b",
+    r"paise|i|am|im|allergic|to|no|without|for|in|from|with|"
+    r"kuch|chahiye|mangwa|bhej|bhai|yaar|andar|bina|nahi|nahin|mat|"
+    r"enna|da|machan|macha|anna|venum|kulla|illama|panna|"
+    r"beku|olage|illade|beda|"
+    r"kavali|lopala|vaddu|oddu|kooda|"
+    r"chetta|chechi|venam|venda|vendaam|poye)\b",
     re.IGNORECASE,
 )
 

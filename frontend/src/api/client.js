@@ -642,3 +642,47 @@ export function streamGroupState({ code, signal, onEvent }) {
     onEvent,
   })
 }
+
+// --- Multimodal Voice & Vision Endpoints (single Gemini LLM_API_KEY) ---
+export async function transcribeVoice(audioBlob, city) {
+  const token = getStoredToken()
+  if (!token) {
+    throw new ApiError('Please sign in to continue.', { status: 401, code: 'UNAUTHENTICATED' })
+  }
+  const form = new FormData()
+  const ext = audioBlob.type?.includes('mp4') ? 'm4a' : audioBlob.type?.includes('ogg') ? 'ogg' : 'webm'
+  form.append('audio', audioBlob, `voice.${ext}`)
+  if (city) form.append('city', city)
+
+  const res = await fetch('/api/voice/transcribe', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}` },
+    body: form,
+  })
+  if (!res.ok) {
+    const errBody = await res.json().catch(() => null)
+    throw parseErrorPayload(errBody, res.status)
+  }
+  return res.json()
+}
+
+export async function extractOrderFromImage(imageBlob, city) {
+  const token = getStoredToken()
+  if (!token) {
+    throw new ApiError('Please sign in to continue.', { status: 401, code: 'UNAUTHENTICATED' })
+  }
+  const form = new FormData()
+  form.append('image', imageBlob, 'snap.jpg')
+  if (city) form.append('city', city)
+
+  const res = await fetch('/api/vision/extract', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}` },
+    body: form,
+  })
+  if (!res.ok) {
+    const errBody = await res.json().catch(() => null)
+    throw parseErrorPayload(errBody, res.status)
+  }
+  return res.json()
+}
