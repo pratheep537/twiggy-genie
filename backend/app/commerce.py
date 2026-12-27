@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import time
+from collections import Counter
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -17,6 +19,7 @@ from app.guardrails import (
     HIGH_VALUE_THRESHOLD_RUPEES,
     GuardrailViolation,
     assert_dish_safe,
+    check_dish_safety,
     compute_eta_minutes,
     log_guardrail_event,
     requires_high_value_confirmation,
@@ -410,6 +413,83 @@ async def _validate_cart_items_safety(
             raise
 
 
+async def _build_safety_proof(
+    conn: asyncpg.Connection,
+    user: AuthContext,
+    restaurant_id: str,
+    restaurant_name: str,
+    restaurant_is_open: bool,
+    cart_hash: str,
+    total_rupees: int,
+    *,
+    confirmation_id: str | None = None,
+) -> dict[str, Any]:
+    """Generate a deterministic SHA-256 Safety Certificate summarizing blocked items."""
+    t0 = time.perf_counter()
+    rest_row = await conn.fetchrow(
+        "SELECT injection_flagged FROM restaurants WHERE id = $1",
+        restaurant_id,
+    )
+    dish_rows = await conn.fetch(
+        """
+        SELECT id, name, veg_type, jain_friendly, allergens
+        FROM dishes
+        WHERE restaurant_id = $1
+        """,
+        restaurant_id,
+    )
+
+    blocked_diet = 0
+    blocked_allergen = 0
+    for d in dish_rows:
+        violation = check_dish_safety(
+            user_diet=user.diet,
+            user_allergens=user.allergens,
+            dish_id=d["id"],
+            dish_name=d["name"],
+            dish_veg_type=d["veg_type"],
+            dish_jain_friendly=bool(d["jain_friendly"]),
+            dish_allergens=list(d["allergens"] or ()),
+            restaurant_id=restaurant_id,
+            restaurant_name=restaurant_name,
+            restaurant_is_open=True,
+        )
+        if violation is None:
+            continue
+        if violation.code == "DIET_VIOLATION":
+            blocked_diet += 1
+        elif violation.code == "ALLERGEN_VIOLATION":
+            blocked_allergen += 1
+
+    verified_at = datetime.now(UTC).isoformat()
+    injection_neutralized = bool(rest_row and rest_row["injection_flagged"])
+    canonical_payload = {
+        "restaurant_id": restaurant_id,
+        "restaurant_is_open": bool(restaurant_is_open),
+        "cart_hash": cart_hash,
+        "confirmation_id": confirmation_id,
+        "total_rupees": int(total_rupees),
+        "diet": user.diet,
+        "excluded_allergens": sorted(user.allergens),
+        "restaurant_dishes_scanned": len(dish_rows),
+        "blocked_by_diet": blocked_diet,
+        "blocked_by_allergen": blocked_allergen,
+        "injection_neutralized": injection_neutralized,
+        "violations": 0,
+    }
+    signature = hashlib.sha256(
+        json.dumps(canonical_payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+    guardrail_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+    return {
+        "certificate_id": signature[:16].upper(),
+        "signature_sha256": signature,
+        **canonical_payload,
+        "guardrail_ms": guardrail_ms,
+        "verified_at": verified_at,
+    }
+
+
 async def preview_order(user: AuthContext) -> dict[str, Any]:
     """Validate cart, compute server totals & cart_hash, and mint a TTL confirmation_id."""
     async with user_transaction(user.user_id) as conn:
@@ -449,6 +529,16 @@ async def preview_order(user: AuthContext) -> dict[str, Any]:
             high_value,
             expires_at,
         )
+        safety_proof = await _build_safety_proof(
+            conn,
+            user,
+            rest["restaurant_id"],
+            rest["name"],
+            bool(rest["is_open"]),
+            cart_hash,
+            total_rupees,
+            confirmation_id=str(confirmation_id),
+        )
 
     warnings: list[str] = []
     if over_budget:
@@ -471,6 +561,7 @@ async def preview_order(user: AuthContext) -> dict[str, Any]:
         "over_user_budget": over_budget,
         "requires_high_value_confirm": high_value,
         "warnings": warnings,
+        "safety_proof": safety_proof,
     }
 
 
@@ -615,6 +706,16 @@ async def place_order(
             "SELECT lat, lng FROM restaurants WHERE id = $1",
             rest["restaurant_id"],
         )
+        safety_proof = await _build_safety_proof(
+            conn,
+            user,
+            rest["restaurant_id"],
+            rest["name"],
+            bool(rest["is_open"]),
+            current_hash,
+            total_rupees,
+            confirmation_id=str(conf_uuid),
+        )
 
         # Clear cart atomically inside the same transaction
         await conn.execute("DELETE FROM cart_items WHERE user_id = $1", user.user_id)
@@ -641,6 +742,7 @@ async def place_order(
         "total_rupees": total_rupees,
         "eta_minutes": eta_minutes,
         "placed_at": order_row["placed_at"].isoformat(),
+        "safety_proof": safety_proof,
     }
 
 
@@ -810,3 +912,59 @@ async def list_orders(user: AuthContext, limit: int = 10) -> list[dict[str, Any]
             }
         )
     return results
+
+
+async def get_usual_order(user: AuthContext) -> dict[str, Any]:
+    """Return G2 preference memory from past non-cancelled orders (no schema changes)."""
+    async with user_transaction(user.user_id) as conn:
+        orders = await conn.fetch(
+            """
+            SELECT o.id, o.restaurant_id, r.name AS restaurant_name, r.city
+            FROM orders o
+            JOIN restaurants r ON r.id = o.restaurant_id
+            WHERE o.user_id = $1
+              AND o.cancelled_at IS NULL
+            ORDER BY o.placed_at DESC
+            LIMIT 25
+            """,
+            user.user_id,
+        )
+        if not orders:
+            return {"has_usual": False}
+
+        rest_counts = Counter(row["restaurant_id"] for row in orders)
+        fav_rest_id, fav_count = rest_counts.most_common(1)[0]
+        fav_meta = next(r for r in orders if r["restaurant_id"] == fav_rest_id)
+        fav_order_ids = [r["id"] for r in orders if r["restaurant_id"] == fav_rest_id]
+
+        item_rows = await conn.fetch(
+            """
+            SELECT dish_id, dish_name_snapshot, unit_price_rupees, quantity
+            FROM order_items
+            WHERE user_id = $1 AND order_id = ANY($2::uuid[])
+            """,
+            user.user_id,
+            fav_order_ids,
+        )
+
+    dish_stats: dict[str, dict[str, Any]] = {}
+    for row in item_rows:
+        did = row["dish_id"]
+        if did not in dish_stats:
+            dish_stats[did] = {
+                "dish_id": did,
+                "name": row["dish_name_snapshot"],
+                "price_rupees": int(row["unit_price_rupees"]),
+                "times_ordered": 0,
+            }
+        dish_stats[did]["times_ordered"] += int(row["quantity"])
+
+    top_dishes = sorted(dish_stats.values(), key=lambda x: (-x["times_ordered"], x["name"]))[:3]
+    return {
+        "has_usual": True,
+        "restaurant_id": fav_rest_id,
+        "restaurant_name": fav_meta["restaurant_name"],
+        "city": fav_meta["city"],
+        "order_count": int(fav_count),
+        "top_dishes": top_dishes,
+    }

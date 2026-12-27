@@ -436,6 +436,10 @@ export async function listOrders(limit = 10) {
   return apiFetch(`/api/orders?limit=${encodeURIComponent(limit)}`)
 }
 
+export async function getUsualOrder() {
+  return apiFetch('/api/orders/usual')
+}
+
 export async function getOrder(orderId) {
   return apiFetch(`/api/orders/${encodeURIComponent(orderId)}`)
 }
@@ -472,6 +476,10 @@ export async function setAdminRestaurantOpen(restaurantId, isOpen) {
     method: 'PATCH',
     body: JSON.stringify({ is_open: Boolean(isOpen) }),
   })
+}
+
+export async function runAdminRedTeam() {
+  return apiFetch('/api/admin/redteam/run', { method: 'POST' })
 }
 
 /**

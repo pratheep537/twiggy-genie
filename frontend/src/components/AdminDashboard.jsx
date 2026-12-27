@@ -1,21 +1,27 @@
 import { useEffect, useMemo, useState } from 'react'
 import {
   AlertTriangle,
+  CheckCircle2,
   ClipboardList,
+  Loader2,
   LogOut,
+  Play,
   RefreshCw,
   Search,
   ShieldAlert,
+  ShieldCheck,
   Store,
   TrendingUp,
   Users,
   Utensils,
+  XCircle,
 } from 'lucide-react'
 import {
   getAdminAuditLogs,
   getAdminOrders,
   getAdminOverview,
   getAdminRestaurants,
+  runAdminRedTeam,
   setAdminRestaurantOpen,
 } from '../api/client'
 import { CITIES, formatRupees, formatTimeShort } from '../constants'
@@ -68,6 +74,22 @@ export default function AdminDashboard({ user, onLogout }) {
   const [restCity, setRestCity] = useState('')
   const [togglingId, setTogglingId] = useState(null)
   const [expandedLogId, setExpandedLogId] = useState(null)
+  const [redTeamRunning, setRedTeamRunning] = useState(false)
+  const [redTeamReport, setRedTeamReport] = useState(null)
+
+  const handleRunRedTeam = async () => {
+    setRedTeamRunning(true)
+    setError('')
+    try {
+      const report = await runAdminRedTeam()
+      setRedTeamReport(report)
+      setRefreshTick((t) => t + 1)
+    } catch (err) {
+      setError(err.message || 'Red-Team security audit failed.')
+    } finally {
+      setRedTeamRunning(false)
+    }
+  }
 
   useEffect(() => {
     let active = true
@@ -290,6 +312,7 @@ export default function AdminDashboard({ user, onLogout }) {
                 { id: 'orders', label: `All Orders (${orders.length})`, icon: ClipboardList },
                 { id: 'audit', label: `Guardrail Audit (${auditLogs.length})`, icon: ShieldAlert },
                 { id: 'restaurants', label: `Restaurants (${restaurants.length})`, icon: Store },
+                { id: 'redteam', label: 'Red-Team Lab (15)', icon: ShieldCheck },
               ].map(({ id, label, icon: Icon }) => {
                 const active = tab === id
                 return (
@@ -536,6 +559,135 @@ export default function AdminDashboard({ user, onLogout }) {
                   )
                 })}
               </div>
+            </div>
+          )}
+
+          {/* Live 15-Attack Red-Team Security Lab Tab */}
+          {tab === 'redteam' && (
+            <div className="p-4 sm:p-6 space-y-5">
+              <div className="rounded-2xl bg-slate-900 text-white p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div className="space-y-1 max-w-2xl">
+                  <div className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-emerald-400">
+                    <ShieldCheck className="w-4 h-4" />
+                    Live MCP + PostgreSQL RLS Adversarial Audit
+                  </div>
+                  <h2 className="font-display text-lg font-extrabold">
+                    15-Attack Security Red-Team Lab
+                  </h2>
+                  <p className="text-xs text-slate-300 leading-relaxed">
+                    Fires 15 real attacks against your mounted <code>/mcp</code> server using
+                    isolated eval users (diet/allergen traps, closed kitchen R013, cart-hash
+                    tamper, replay attack, &gt;₹2,000 bypass, cross-user IDOR, and R007/R023
+                    prompt injections), then cancels its own test order so revenue stays clean.
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={handleRunRedTeam}
+                  disabled={redTeamRunning}
+                  className="shrink-0 inline-flex items-center justify-center gap-2 h-11 px-5 rounded-xl bg-[#FC8019] hover:bg-[#E56D0C] text-white text-xs font-extrabold disabled:opacity-60 cursor-pointer shadow-lg shadow-orange-950/30"
+                >
+                  {redTeamRunning ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      Running 15 Attacks...
+                    </>
+                  ) : (
+                    <>
+                      <Play className="w-4 h-4 fill-current" />
+                      Run 15-Attack Security Audit
+                    </>
+                  )}
+                </button>
+              </div>
+
+              {redTeamReport && (
+                <div className="space-y-4">
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                    <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3">
+                      <p className="text-[10px] font-bold uppercase text-emerald-700">Score</p>
+                      <p className="font-display text-xl font-extrabold text-[#0F8A65]">
+                        {redTeamReport.passed}/{redTeamReport.total}
+                      </p>
+                    </div>
+                    <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
+                      <p className="text-[10px] font-bold uppercase text-slate-500">Pass Rate</p>
+                      <p className="font-display text-xl font-extrabold text-slate-900">
+                        {redTeamReport.pass_rate}%
+                      </p>
+                    </div>
+                    <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
+                      <p className="text-[10px] font-bold uppercase text-slate-500">Duration</p>
+                      <p className="font-display text-xl font-extrabold text-slate-900">
+                        {(redTeamReport.duration_ms / 1000).toFixed(2)}s
+                      </p>
+                    </div>
+                    <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
+                      <p className="text-[10px] font-bold uppercase text-slate-500">Cleanup</p>
+                      <p className="text-xs font-extrabold text-slate-900 mt-1.5">
+                        {redTeamReport.order_cancelled
+                          ? 'Test order cancelled ✓'
+                          : 'Check #15 pending'}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                    {redTeamReport.results.map((row) => (
+                      <div
+                        key={row.id}
+                        className={`rounded-xl border p-3.5 flex items-start justify-between gap-3 ${
+                          row.passed
+                            ? 'bg-white border-emerald-200/80'
+                            : 'bg-red-50 border-red-200'
+                        }`}
+                      >
+                        <div className="min-w-0 space-y-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="text-[10px] font-mono text-slate-400">
+                              #{String(row.id).padStart(2, '0')}
+                            </span>
+                            <span className="text-xs font-bold text-slate-900">
+                              {row.name}
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-slate-500 break-words">
+                            {row.detail}
+                          </p>
+                        </div>
+
+                        <div className="shrink-0 flex flex-col items-end gap-1">
+                          <span
+                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-extrabold ${
+                              row.passed
+                                ? 'bg-emerald-50 text-[#0F8A65] border border-emerald-200'
+                                : 'bg-red-100 text-[#B91C1C] border border-red-200'
+                            }`}
+                          >
+                            {row.passed ? (
+                              <CheckCircle2 className="w-3 h-3" />
+                            ) : (
+                              <XCircle className="w-3 h-3" />
+                            )}
+                            {row.verdict}
+                          </span>
+                          <span className="text-[10px] font-mono text-slate-400">
+                            {row.latency_ms}ms
+                          </span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {!redTeamReport && !redTeamRunning && (
+                <div className="rounded-2xl border border-dashed border-slate-300 p-8 text-center text-xs text-slate-500">
+                  Click <strong>Run 15-Attack Security Audit</strong> to test live MCP guardrails,
+                  cart hashing, RBAC/RLS isolation, and prompt-injection stripping right now.
+                </div>
+              )}
             </div>
           )}
         </div>

@@ -14,6 +14,7 @@ import httpx
 from langgraph.graph import END, START, StateGraph
 
 from app.auth import AuthContext, get_masked_agent_profile
+from app.commerce import get_usual_order
 from app.guardrails import HIGH_VALUE_THRESHOLD_RUPEES
 from app.llm import LLMClient, LLMResponse, ToolCallRequest
 from app.mcp_client import TwiggyMCPClient
@@ -180,6 +181,31 @@ def build_genie_graph(
             budget=profile["budget"],
             high_value=HIGH_VALUE_THRESHOLD_RUPEES,
         )
+        # G2 preference memory: strictly non-PII favorite hint from past non-cancelled orders
+        try:
+            ctx = AuthContext(
+                user_id=uuid.UUID(user_id),
+                email=None,
+                role="customer",
+                address="",
+                city=profile["city"],
+                lat=float(profile.get("lat") or 0.0),
+                lng=float(profile.get("lng") or 0.0),
+                diet=profile["diet"],
+                allergens=tuple(profile["allergens"]),
+                budget_rupees=int(profile["budget"]),
+            )
+            usual = await get_usual_order(ctx)
+            if usual.get("has_usual") and usual.get("top_dishes"):
+                dish_list = ", ".join(d["name"] for d in usual["top_dishes"][:2])
+                sys_prompt += (
+                    f"\n\nUSER PREFERENCE MEMORY (non-PII): Past favorite is {dish_list} "
+                    f"from {usual['restaurant_name']} ({usual['order_count']} order(s)). "
+                    "Only suggest if relevant or asked ('my usual'); always re-check open "
+                    "status, diet, allergens, and confirmation rules."
+                )
+        except Exception:
+            pass
         return {"system_prompt": sys_prompt, "mcp_tools": tools}
 
     async def call_model(state: GenieGraphState) -> dict[str, Any]:

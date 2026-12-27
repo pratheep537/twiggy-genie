@@ -20,6 +20,7 @@ import {
 import { formatRupees, formatTimeShort, formatWarningText, getDishImage } from '../constants'
 import { DietaryMark } from './FoodBadges'
 import ModalShell from './ModalShell'
+import SafetyCertificate from './SafetyCertificate'
 
 export default function CartDrawer({
   open,
@@ -330,6 +331,10 @@ export default function CartDrawer({
                     <span>Confirmation ID bound to cart hash</span>
                     <span>Expires {formatTimeShort(preview.expires_at)}</span>
                   </div>
+
+                  {preview.safety_proof && (
+                    <SafetyCertificate proof={preview.safety_proof} compact />
+                  )}
 
                   {preview.warnings &&
                     preview.warnings.filter((w) => !/profile budget/i.test(w)).length > 0 && (

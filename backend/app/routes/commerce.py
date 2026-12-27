@@ -157,6 +157,12 @@ async def list_orders_endpoint(
     return {"orders": await commerce.list_orders(user, limit=limit)}
 
 
+@router.get("/orders/usual")
+async def get_usual_order_endpoint(user: CurrentUser) -> dict[str, Any]:
+    """G2 preference memory: surface the user's most ordered restaurant & dishes."""
+    return await commerce.get_usual_order(user)
+
+
 @router.get("/orders/{order_id}")
 async def track_order_endpoint(order_id: str, user: CurrentUser) -> dict[str, Any]:
     try:

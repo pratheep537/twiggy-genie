@@ -12,6 +12,7 @@ from app import retrieval
 from app.auth import AdminUser
 from app.commerce import compute_order_status
 from app.db import get_pool
+from app.redteam import run_live_redteam_audit
 
 router = APIRouter(prefix="/api/admin", tags=["admin"])
 
@@ -181,3 +182,9 @@ async def admin_update_restaurant(
         "price_band": int(row["price_band"]),
         "injection_flagged": bool(row["injection_flagged"]),
     }
+
+
+@router.post("/redteam/run")
+async def admin_run_redteam(_admin: AdminUser) -> dict[str, Any]:
+    """Run the 15-attack live Red-Team audit against loopback /mcp + Neon RLS."""
+    return await run_live_redteam_audit()
