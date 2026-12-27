@@ -8,6 +8,7 @@ import {
   ShoppingBag,
   Sparkles,
   UserRound,
+  Users,
   X,
 } from 'lucide-react'
 import { allergenLabel, dietLabel } from '../constants'
@@ -24,6 +25,7 @@ export default function Navbar({
   onOpenProfile,
   onOpenCart,
   onOpenOrders,
+  onOpenGroupOrder,
   onToggleGenie,
   onResetHome,
   onLogout,
@@ -123,6 +125,16 @@ export default function Navbar({
 
           {/* Right Actions */}
           <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
+            <button
+              type="button"
+              onClick={onOpenGroupOrder}
+              className="inline-flex items-center gap-1.5 h-9 sm:h-10 px-2.5 sm:px-3 rounded-xl text-sm font-semibold text-slate-700 hover:bg-orange-50 hover:text-[#C2410C] transition-colors cursor-pointer"
+              title="Group Order & Multi-Guest AI Solver"
+            >
+              <Users className="w-4 h-4 sm:w-[18px] sm:h-[18px]" />
+              <span className="hidden md:inline">Group</span>
+            </button>
+
             <button
               type="button"
               onClick={onOpenOrders}

@@ -38,7 +38,12 @@ async def apply_schema() -> None:
                     admin_list_orders(UUID, INT),
                     admin_list_audit_logs(UUID, INT),
                     admin_list_restaurants(UUID, TEXT, TEXT, INT),
-                    admin_set_restaurant_open(UUID, TEXT, BOOLEAN)
+                    admin_set_restaurant_open(UUID, TEXT, BOOLEAN),
+                    group_create_session(TEXT, UUID, TEXT, TEXT, TEXT),
+                    group_get_session(TEXT),
+                    group_list_items(TEXT),
+                    group_add_item(TEXT, UUID, TEXT, TEXT, TEXT[], TEXT, INT),
+                    group_remove_item(TEXT, BIGINT, UUID)
                     TO twiggy_app;
                 """
             )

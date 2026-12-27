@@ -26,6 +26,7 @@ import AdminDashboard from './components/AdminDashboard'
 import AuthScreen from './components/AuthScreen'
 import CartDrawer from './components/CartDrawer'
 import GenieDrawer from './components/GenieDrawer'
+import GroupOrderModal from './components/GroupOrderModal'
 import MenuModal from './components/MenuModal'
 import Navbar from './components/Navbar'
 import OrderTracker from './components/OrderTracker'
@@ -41,12 +42,19 @@ const EMPTY_FILTERS = {
   min_spice_level: null,
 }
 
+function extractGroupCodeFromHash() {
+  if (typeof window === 'undefined') return ''
+  const match = window.location.hash.match(/^#group\/([A-Za-z0-9-]+)$/i)
+  return match ? match[1].toUpperCase() : ''
+}
+
 export default function App() {
   const [authState, setAuthState] = useState(() => {
     if (getStoredSession()?.token) return 'checking'
     if (typeof window !== 'undefined' && window.location.search.includes('neon_auth_session_verifier')) {
       return 'checking'
     }
+    if (extractGroupCodeFromHash()) return 'checking'
     return 'unauthenticated'
   }) // checking | unauthenticated | customer | admin
   const [sessionUser, setSessionUser] = useState(() => getStoredSession()?.user || null)
@@ -70,6 +78,8 @@ export default function App() {
   const [cartOpen, setCartOpen] = useState(false)
   const [ordersOpen, setOrdersOpen] = useState(false)
   const [profileOpen, setProfileOpen] = useState(false)
+  const [initialGroupCode, setInitialGroupCode] = useState(() => extractGroupCodeFromHash())
+  const [groupOpen, setGroupOpen] = useState(() => Boolean(extractGroupCodeFromHash()))
   const [genieOpen, setGenieOpen] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth >= 1024 : true
   )
@@ -163,6 +173,25 @@ export default function App() {
           }
         }
         window.history.replaceState({}, document.title, window.location.pathname + window.location.hash)
+      }
+
+      // Auto-bootstrap guest session when opening a shareable /#group/<code> invite link
+      const inviteCode = extractGroupCodeFromHash()
+      if (inviteCode) {
+        try {
+          const guestSession = await createProfileSession(DEFAULT_PROFILE)
+          if (!active) return
+          setSessionUser(guestSession.user)
+          setProfile(guestSession.profile)
+          setAuthMode(guestSession.authMode)
+          setInitialGroupCode(inviteCode)
+          setGroupOpen(true)
+          setAuthState('customer')
+          showToast(`Joined group invite ${inviteCode}`, 'success')
+          return
+        } catch {
+          // Fall through to unauthenticated
+        }
       }
 
       if (active) setAuthState('unauthenticated')
@@ -361,6 +390,7 @@ export default function App() {
         onOpenProfile={() => setProfileOpen(true)}
         onOpenCart={() => setCartOpen(true)}
         onOpenOrders={() => setOrdersOpen(true)}
+        onOpenGroupOrder={() => setGroupOpen(true)}
         onToggleGenie={() => setGenieOpen((v) => !v)}
         onResetHome={() => {
           handleClearFilters()
@@ -528,6 +558,24 @@ export default function App() {
         profile={profile}
         onClose={() => setProfileOpen(false)}
         onSave={handleSaveProfile}
+      />
+
+      <GroupOrderModal
+        key={`${groupOpen}-${initialGroupCode}`}
+        open={groupOpen}
+        initialGroupCode={initialGroupCode}
+        profile={profile}
+        onClose={() => {
+          setGroupOpen(false)
+          if (extractGroupCodeFromHash()) {
+            window.history.replaceState({}, document.title, window.location.pathname)
+            setInitialGroupCode('')
+          }
+        }}
+        onCartChange={setCart}
+        onPreviewChange={setOrderPreview}
+        onOpenCart={() => setCartOpen(true)}
+        onNotify={showToast}
       />
     </div>
   )

@@ -595,3 +595,50 @@ export function streamOrderStatus({ orderId, signal, onEvent }) {
     onEvent,
   })
 }
+
+// --- Multi-Guest CSP Solver & Live Shareable Group-Order Endpoints ---
+export async function solveGroupOrder(payload) {
+  return apiFetch('/api/group-solver/solve', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
+}
+
+export async function createGroupSession(payload) {
+  return apiFetch('/api/groups', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
+}
+
+export async function getGroupSession(code) {
+  return apiFetch(`/api/groups/${encodeURIComponent(code)}`)
+}
+
+export async function addGroupItem(code, payload) {
+  return apiFetch(`/api/groups/${encodeURIComponent(code)}/items`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
+}
+
+export async function removeGroupItem(code, itemId) {
+  return apiFetch(
+    `/api/groups/${encodeURIComponent(code)}/items/${encodeURIComponent(itemId)}`,
+    { method: 'DELETE' }
+  )
+}
+
+export async function checkoutGroupToCart(code) {
+  return apiFetch(`/api/groups/${encodeURIComponent(code)}/checkout-to-cart`, {
+    method: 'POST',
+  })
+}
+
+export function streamGroupState({ code, signal, onEvent }) {
+  return consumeSSEStream(`/api/groups/${encodeURIComponent(code)}/stream`, {
+    method: 'GET',
+    signal,
+    onEvent,
+  })
+}
