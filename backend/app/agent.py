@@ -507,8 +507,19 @@ async def run_chat_turn(
         final_state = await compiled.ainvoke(initial_state)
         total_ms = round((time.perf_counter() - turn_started) * 1000.0, 1)
 
-        # Keep bounded history to prevent context bloat over long sessions
-        session.messages = final_state["messages"][-24:]
+        reply_text = (final_state["reply"] or "").strip() or (
+            "I checked the options for you?let me know how you'd like to proceed!"
+        )
+
+        # Persist ONLY clean completed user/assistant text turns across requests.
+        # Never carry mid-loop functionCall/functionResponse turns into future turns
+        # (prevents Gemini 400 INVALID_ARGUMENT after slicing or interrupted turns).
+        clean_history = list(session.messages) + [
+            {"role": "user", "parts": [{"text": message.strip()}]},
+            {"role": "model", "parts": [{"text": reply_text}]},
+        ]
+        session.messages = clean_history[-20:]
+
         if final_state["latest_order"] is not None:
             session.last_order = final_state["latest_order"]
             session.last_preview = None
@@ -543,9 +554,6 @@ async def run_chat_turn(
             },
         }
 
-        reply_text = (final_state["reply"] or "").strip() or (
-            "I checked the options for you?let me know how you'd like to proceed!"
-        )
         return {
             "session_id": session.session_id,
             "reply": reply_text,

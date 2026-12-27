@@ -159,9 +159,11 @@ def test_multimodal_validation_and_mocked_gemini() -> None:
             "app.routes.multimodal.extract_order_intent_from_image",
             new=AsyncMock(
                 return_value={
+                    "is_food_or_order": True,
                     "extracted_prompt": "Order 2 paneer butter masala without peanuts",
                     "detected_items": ["Paneer Butter Masala"],
                     "summary": "Detected a handwritten veg order",
+                    "rejection_reason": None,
                 }
             ),
         ):
@@ -170,7 +172,98 @@ def test_multimodal_validation_and_mocked_gemini() -> None:
                 files={"image": ("ok.jpg", b"jpeg-bytes", "image/jpeg")},
             )
         assert ri.status_code == 200
+        assert ri.json()["is_food_or_order"] is True
         assert ri.json()["provider"] == "gemini"
         assert "Paneer Butter Masala" in ri.json()["detected_items"]
     finally:
         app.dependency_overrides.clear()
+
+
+def test_vision_rejects_non_food_image() -> None:
+    import asyncio
+    import json
+
+    from app.llm import extract_order_intent_from_image
+
+    fake_json = json.dumps(
+        {
+            "is_food_or_order": False,
+            "extracted_prompt": "",
+            "detected_items": [],
+            "summary": "Portrait of a person with no food items.",
+            "rejection_reason": "Please upload a dish, menu, or handwritten order list.",
+        }
+    )
+    with patch("app.llm._call_gemini_inline_media", new=AsyncMock(return_value=fake_json)):
+        out = asyncio.run(extract_order_intent_from_image(b"img-bytes", "image/jpeg", "Bengaluru"))
+    assert out["is_food_or_order"] is False
+    assert out["extracted_prompt"] == ""
+    assert out["detected_items"] == []
+    assert "upload" in out["rejection_reason"].lower()
+
+    # Defensive Python check: even if Gemini mistakenly sets is_food_or_order=True
+    misleading = json.dumps(
+        {
+            "is_food_or_order": True,
+            "extracted_prompt": "No food items visible in this screenshot",
+            "detected_items": [],
+            "summary": "Unrelated app screenshot",
+            "rejection_reason": None,
+        }
+    )
+    with patch("app.llm._call_gemini_inline_media", new=AsyncMock(return_value=misleading)):
+        out2 = asyncio.run(extract_order_intent_from_image(b"img-bytes", "image/jpeg", "Chennai"))
+    assert out2["is_food_or_order"] is False
+    assert out2["extracted_prompt"] == ""
+    assert out2["rejection_reason"]
+
+
+def test_sanitize_gemini_contents_drops_orphans_and_preserves_valid_pairs() -> None:
+    from app.llm import sanitize_gemini_contents
+
+    raw = [
+        # Orphaned functionResponse (e.g. left over from slicing messages[-24:])
+        {
+            "role": "user",
+            "parts": [
+                {"functionResponse": {"name": "search_restaurants", "response": {"ok": True}}}
+            ],
+        },
+        # Leading stray model text turn
+        {"role": "model", "parts": [{"text": "stale model turn"}]},
+        # Valid user -> model functionCall -> user functionResponse -> model text
+        {"role": "user", "parts": [{"text": "spicy veg under 300"}]},
+        {
+            "role": "model",
+            "parts": [
+                {
+                    "functionCall": {"name": "search_restaurants", "args": {"max_price": 300}},
+                    "thoughtSignature": "sig-abc",
+                }
+            ],
+        },
+        {
+            "role": "user",
+            "parts": [
+                {"functionResponse": {"name": "search_restaurants", "response": {"ok": True}}}
+            ],
+        },
+        {"role": "model", "parts": [{"text": "Found Dosa Junction!"}]},
+        # Dangling model functionCall with NO following functionResponse
+        {
+            "role": "model",
+            "parts": [{"functionCall": {"name": "add_to_cart", "args": {"dish_id": "D0001"}}}],
+        },
+        # Next user text turn
+        {"role": "user", "parts": [{"text": "make it spicy"}]},
+    ]
+    cleaned = sanitize_gemini_contents(raw)
+    assert cleaned[0] == {"role": "user", "parts": [{"text": "spicy veg under 300"}]}
+    # Valid functionCall/functionResponse pair preserved with thoughtSignature
+    assert cleaned[1]["parts"][0]["functionCall"]["name"] == "search_restaurants"
+    assert cleaned[1]["parts"][0]["thoughtSignature"] == "sig-abc"
+    assert cleaned[2]["parts"][0]["functionResponse"]["name"] == "search_restaurants"
+    assert cleaned[3] == {"role": "model", "parts": [{"text": "Found Dosa Junction!"}]}
+    # Dangling add_to_cart stripped
+    assert cleaned[4] == {"role": "user", "parts": [{"text": "make it spicy"}]}
+    assert len(cleaned) == 5
