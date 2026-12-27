@@ -8,6 +8,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Query, status
 from pydantic import BaseModel
 
+from app import retrieval
 from app.auth import AdminUser
 from app.commerce import compute_order_status
 from app.db import get_pool
@@ -168,6 +169,7 @@ async def admin_update_restaurant(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Restaurant '{restaurant_id}' not found.",
         )
+    retrieval.invalidate_catalog_cache()
     return {
         "restaurant_id": row["restaurant_id"],
         "name": row["name"],

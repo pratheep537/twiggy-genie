@@ -174,7 +174,7 @@ export default function AdminDashboard({ user, onLogout }) {
     <div className="min-h-dvh flex flex-col bg-[#F5F6F8] text-[#1F242D]">
       {/* Dark Admin Header */}
       <header className="sticky top-0 z-30 bg-slate-900 text-white border-b border-slate-800 shadow-sm">
-        <div className="max-w-[1440px] mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-3">
+        <div className="w-full px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
             <TwiggyLogo className="w-9 h-9" />
             <div className="min-w-0">
@@ -214,7 +214,7 @@ export default function AdminDashboard({ user, onLogout }) {
         </div>
       </header>
 
-      <main className="flex-1 max-w-[1440px] w-full mx-auto px-4 sm:px-6 py-6 space-y-6">
+      <main className="flex-1 w-full px-4 sm:px-6 lg:px-8 py-6 space-y-6">
         {error && (
           <div className="rounded-2xl bg-red-50 border border-red-200 p-4 text-xs text-red-800 flex items-center justify-between gap-3">
             <span>{error}</span>

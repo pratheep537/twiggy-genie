@@ -8,7 +8,6 @@ import {
   Send,
   ShieldCheck,
   ShoppingBag,
-  Sparkles,
   Square,
   Wrench,
   X,
@@ -22,6 +21,7 @@ import {
   formatRupees,
   formatWarningText,
 } from '../constants'
+import TwiggyLogo from './TwiggyLogo'
 
 function renderInlineMarkdown(text) {
   const parts = String(text).split(/(\*\*[^*]+\*\*|`[^`]+`)/g)
@@ -341,9 +341,7 @@ export default function GenieDrawer({
         {/* Header */}
         <div className="px-4 py-3.5 border-b border-slate-200/80 bg-gradient-to-r from-[#FFF8F2] to-white flex items-center justify-between gap-2 shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-[#FC8019] to-[#FF9B42] text-white flex items-center justify-center shadow-sm shadow-orange-200 shrink-0">
-              <Sparkles className="w-5 h-5" />
-            </div>
+            <TwiggyLogo className="w-9 h-9" />
             <div className="min-w-0">
               <h2 className="font-display font-extrabold text-[15px] text-slate-900 leading-tight">
                 Twiggy Genie

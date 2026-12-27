@@ -245,7 +245,7 @@ export default function App() {
       triggerDiscoveryReload()
       showToast(
         session.authMode === 'guest'
-          ? `Guest demo active (${session.profile.city} • ${session.profile.diet})`
+          ? `Showing safe food in ${session.profile.city}`
           : `Welcome, ${session.user.email}`,
         'success'
       )
@@ -369,8 +369,8 @@ export default function App() {
         onLogout={handleLogout}
       />
 
-      <div className="flex-1 flex w-full max-w-[1440px] mx-auto">
-        <main className="flex-1 min-w-0 px-4 sm:px-6 py-5 sm:py-7 pb-24">
+      <div className="flex-1 flex w-full">
+        <main className="flex-1 min-w-0 px-4 sm:px-6 lg:px-8 py-5 sm:py-7 pb-24">
           <RestaurantGrid
             profile={profile}
             health={health}
@@ -399,7 +399,7 @@ export default function App() {
               </span>
             </div>
             <div className="text-[11px] text-slate-400">
-              {sessionUser?.email ? `Customer: ${sessionUser.email}` : 'Guest Demo Mode'} • Live SSE Streaming
+              {sessionUser?.email ? `Signed in as ${sessionUser.email}` : 'Live SSE Streaming'}
             </div>
           </footer>
         </main>

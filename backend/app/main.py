@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from typing import Any
 
@@ -36,6 +36,11 @@ mcp_http_app = create_mcp_http_app()
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     await init_db_pool()
+    # Warm in-memory catalogue snapshot on startup so first food discovery load is instant
+    from app.retrieval import _get_catalog_snapshot
+
+    with suppress(Exception):
+        await _get_catalog_snapshot()
     try:
         async with mcp.session_manager.run():
             yield
