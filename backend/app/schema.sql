@@ -543,3 +543,219 @@ BEGIN
         r.injection_flagged;
 END;
 $$;
+
+-- 10. Shareable Live Group-Order Tables & Narrow SECURITY DEFINER Functions
+-- Keeps runtime role `twiggy_app` strictly NOBYPASSRLS across users/carts/orders.
+CREATE TABLE IF NOT EXISTS group_sessions (
+    code TEXT PRIMARY KEY,
+    host_user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    city TEXT NOT NULL,
+    restaurant_id TEXT NOT NULL REFERENCES restaurants(id),
+    title TEXT NOT NULL DEFAULT 'Group Order',
+    status TEXT NOT NULL DEFAULT 'OPEN' CHECK (status IN ('OPEN', 'LOCKED', 'CHECKED_OUT')),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    expires_at TIMESTAMPTZ NOT NULL DEFAULT (NOW() + INTERVAL '6 hours')
+);
+
+CREATE TABLE IF NOT EXISTS group_session_items (
+    id BIGSERIAL PRIMARY KEY,
+    code TEXT NOT NULL REFERENCES group_sessions(code) ON DELETE CASCADE,
+    member_user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    guest_name TEXT NOT NULL,
+    guest_diet TEXT NOT NULL,
+    guest_allergens TEXT[] NOT NULL DEFAULT '{}',
+    dish_id TEXT NOT NULL REFERENCES dishes(id),
+    quantity INT NOT NULL CHECK (quantity > 0 AND quantity <= 20),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_group_items_code ON group_session_items(code, created_at);
+
+CREATE OR REPLACE FUNCTION group_create_session(
+    p_code TEXT,
+    p_host_user_id UUID,
+    p_city TEXT,
+    p_restaurant_id TEXT,
+    p_title TEXT
+)
+RETURNS TABLE (
+    code TEXT,
+    host_user_id UUID,
+    city TEXT,
+    restaurant_id TEXT,
+    title TEXT,
+    status TEXT,
+    created_at TIMESTAMPTZ,
+    expires_at TIMESTAMPTZ
+)
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM users AS u WHERE u.id = p_host_user_id) THEN
+        RAISE EXCEPTION 'host_not_found';
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1 FROM restaurants AS r WHERE r.id = p_restaurant_id AND r.is_open = TRUE
+    ) THEN
+        RAISE EXCEPTION 'restaurant_closed_or_missing';
+    END IF;
+
+    RETURN QUERY
+    INSERT INTO group_sessions AS gs (code, host_user_id, city, restaurant_id, title)
+    VALUES (upper(btrim(p_code)), p_host_user_id, p_city, p_restaurant_id, COALESCE(NULLIF(btrim(p_title), ''), 'Group Order'))
+    RETURNING
+        gs.code, gs.host_user_id, gs.city, gs.restaurant_id,
+        gs.title, gs.status, gs.created_at, gs.expires_at;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION group_get_session(p_code TEXT)
+RETURNS TABLE (
+    code TEXT,
+    host_user_id UUID,
+    city TEXT,
+    restaurant_id TEXT,
+    restaurant_name TEXT,
+    restaurant_cuisine TEXT,
+    restaurant_rating REAL,
+    restaurant_is_open BOOLEAN,
+    restaurant_open_hours TEXT,
+    title TEXT,
+    status TEXT,
+    created_at TIMESTAMPTZ,
+    expires_at TIMESTAMPTZ
+)
+LANGUAGE sql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+    SELECT
+        gs.code, gs.host_user_id, gs.city, gs.restaurant_id,
+        r.name, r.cuisine, r.rating, r.is_open, r.open_hours,
+        gs.title, gs.status, gs.created_at, gs.expires_at
+    FROM group_sessions AS gs
+    JOIN restaurants AS r ON r.id = gs.restaurant_id
+    WHERE gs.code = upper(btrim(p_code));
+$$;
+
+CREATE OR REPLACE FUNCTION group_list_items(p_code TEXT)
+RETURNS TABLE (
+    item_id BIGINT,
+    member_user_id UUID,
+    guest_name TEXT,
+    guest_diet TEXT,
+    guest_allergens TEXT[],
+    dish_id TEXT,
+    dish_name TEXT,
+    veg_type TEXT,
+    jain_friendly BOOLEAN,
+    spice_level INT,
+    dish_allergens TEXT[],
+    unit_price_rupees INT,
+    prep_minutes INT,
+    quantity INT,
+    created_at TIMESTAMPTZ
+)
+LANGUAGE sql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+    SELECT
+        gi.id, gi.member_user_id, gi.guest_name, gi.guest_diet, gi.guest_allergens,
+        d.id, d.name, d.veg_type, d.jain_friendly, d.spice_level, d.allergens,
+        d.price_rupees, d.prep_minutes, gi.quantity, gi.created_at
+    FROM group_session_items AS gi
+    JOIN dishes AS d ON d.id = gi.dish_id
+    WHERE gi.code = upper(btrim(p_code))
+    ORDER BY gi.created_at ASC, gi.id ASC;
+$$;
+
+CREATE OR REPLACE FUNCTION group_add_item(
+    p_code TEXT,
+    p_member_user_id UUID,
+    p_guest_name TEXT,
+    p_guest_diet TEXT,
+    p_guest_allergens TEXT[],
+    p_dish_id TEXT,
+    p_quantity INT
+)
+RETURNS BIGINT
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+    v_status TEXT;
+    v_rest_id TEXT;
+    v_dish_rest_id TEXT;
+    v_item_id BIGINT;
+BEGIN
+    SELECT gs.status, gs.restaurant_id
+    INTO v_status, v_rest_id
+    FROM group_sessions AS gs
+    WHERE gs.code = upper(btrim(p_code)) AND gs.expires_at > NOW();
+
+    IF v_status IS NULL THEN
+        RAISE EXCEPTION 'group_not_found';
+    END IF;
+    IF v_status <> 'OPEN' THEN
+        RAISE EXCEPTION 'group_not_open';
+    END IF;
+
+    SELECT d.restaurant_id INTO v_dish_rest_id FROM dishes AS d WHERE d.id = p_dish_id;
+    IF v_dish_rest_id IS NULL OR v_dish_rest_id <> v_rest_id THEN
+        RAISE EXCEPTION 'dish_wrong_restaurant';
+    END IF;
+
+    INSERT INTO group_session_items (
+        code, member_user_id, guest_name, guest_diet, guest_allergens, dish_id, quantity
+    ) VALUES (
+        upper(btrim(p_code)), p_member_user_id, p_guest_name, p_guest_diet,
+        COALESCE(p_guest_allergens, '{}'), p_dish_id, p_quantity
+    )
+    RETURNING id INTO v_item_id;
+
+    RETURN v_item_id;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION group_remove_item(
+    p_code TEXT,
+    p_item_id BIGINT,
+    p_actor_user_id UUID
+)
+RETURNS BOOLEAN
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+    v_host UUID;
+    v_owner UUID;
+BEGIN
+    SELECT gs.host_user_id INTO v_host
+    FROM group_sessions AS gs
+    WHERE gs.code = upper(btrim(p_code));
+
+    IF v_host IS NULL THEN
+        RAISE EXCEPTION 'group_not_found';
+    END IF;
+
+    SELECT gi.member_user_id INTO v_owner
+    FROM group_session_items AS gi
+    WHERE gi.id = p_item_id AND gi.code = upper(btrim(p_code));
+
+    IF v_owner IS NULL THEN
+        RETURN FALSE;
+    END IF;
+    IF p_actor_user_id <> v_host AND p_actor_user_id <> v_owner THEN
+        RAISE EXCEPTION 'forbidden';
+    END IF;
+
+    DELETE FROM group_session_items AS gi
+    WHERE gi.id = p_item_id AND gi.code = upper(btrim(p_code));
+    RETURN TRUE;
+END;
+$$;

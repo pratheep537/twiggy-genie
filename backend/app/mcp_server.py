@@ -8,7 +8,7 @@ from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
 
-from app import commerce, retrieval
+from app import commerce, group_solver, retrieval
 from app.auth import get_current_auth_context
 from app.commerce import CommerceError
 from app.config import get_settings
@@ -170,6 +170,32 @@ async def cancel_order(order_id: str) -> dict[str, Any]:
         return await commerce.cancel_order(user, order_id)
     except CommerceError as exc:
         raise ToolError(str(exc)) from exc
+
+
+@mcp.tool()
+async def solve_group_order(
+    guests: list[dict[str, Any]],
+    city: str | None = None,
+    total_budget_rupees: int | None = None,
+    max_eta_minutes: int | None = None,
+) -> dict[str, Any]:
+    """Solve a multi-guest single-restaurant group order safely within budget & ETA.
+
+    Each guest dict accepts: {name, diet, allergens, preference?, max_spice?}.
+    Returns up to 3 Pareto-optimal plans (Best Rated, Fastest, Lowest Cost).
+    """
+    user = _auth_or_tool_error()
+    try:
+        return await group_solver.solve_group_order(
+            city=city or user.city,
+            guests=guests,
+            user_lat=user.lat,
+            user_lng=user.lng,
+            total_budget_rupees=total_budget_rupees,
+            max_eta_minutes=max_eta_minutes,
+        )
+    except ValueError as exc:
+        raise ToolError(f"[INVALID_GROUP_REQUEST] {exc}") from exc
 
 
 def create_mcp_http_app():
